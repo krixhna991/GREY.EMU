@@ -1,0 +1,17 @@
+﻿bin/
+obj/
+publish/
+Cores/
+System/
+Runtime/
+Saves/
+States/
+Covers/
+ExtractedRoms/
+Screenshots/
+Cheats/
+Assets/SystemIcons/
+library.json
+crash.log
+.vs/
+*.user
