@@ -382,6 +382,7 @@ namespace GreyEmu
         private IntPtr _coreHandle = IntPtr.Zero;
         private Thread? _emuThread;
         private volatile bool _running;
+        private volatile bool _gameLoaded;
         private volatile bool _paused;
         private volatile bool _isMuted;
         private float _volume = 0.85f;
@@ -577,6 +578,7 @@ namespace GreyEmu
                     return false;
                 }
 
+                _gameLoaded = true;
                 LoadSramFromDisk();
                 _retroGetAvInfo(out var avInfo);
                 _targetFps = avInfo.Timing.Fps > 10 && avInfo.Timing.Fps < 240 ? avInfo.Timing.Fps : 60.0;
@@ -715,8 +717,12 @@ namespace GreyEmu
             {
                 if (_coreHandle != IntPtr.Zero)
                 {
-                    SaveSramToDisk();
-                    try { _retroUnloadGame?.Invoke(); } catch { }
+                    if (_gameLoaded)
+                    {
+                        SaveSramToDisk();
+                        try { _retroUnloadGame?.Invoke(); } catch { }
+                        _gameLoaded = false;
+                    }
                     try { _retroDeinit?.Invoke(); } catch { }
                     try { NativeLibrary.Free(_coreHandle); } catch { }
                     _coreHandle = IntPtr.Zero;

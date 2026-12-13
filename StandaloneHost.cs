@@ -25,7 +25,7 @@ namespace GreyEmu
 {
     /// <summary>
     /// Unified borderless GPU docking host + resilient IPv4-first resumable downloader
-    /// for all standalone engines: xemu, Xenia Canary, PPSSPP, Dolphin, RMG, Flycast, Azahar, Ruffle, EKA2L1.
+    /// for all standalone engines: xemu, Xenia Canary, PCSX2, PPSSPP, Dolphin, RMG, Flycast, Azahar, Ruffle, EKA2L1.
     /// </summary>
     public sealed class StandaloneHost : IDisposable
     {
@@ -42,7 +42,7 @@ namespace GreyEmu
         private const long WS_DLGFRAME = 0x00400000L, WS_POPUP = 0x80000000L;
         private const long WS_EX_APPWINDOW = 0x00040000L, WS_EX_TOOLWINDOW = 0x00000080L, WS_EX_WINDOWEDGE = 0x00000100L;
         private const long WS_EX_CLIENTEDGE = 0x00000200L, WS_EX_DLGMODALFRAME = 0x00000001L, WS_EX_STATICEDGE = 0x00020000L;
-        private const uint SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020;
+        private const uint SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020, SWP_ASYNCWINDOWPOS = 0x4000;
         private const int SW_HIDE = 0, SW_SHOW = 5, SW_SHOWNA = 8;
         private const int SRCCOPY = 0x00CC0020;
 
@@ -60,10 +60,11 @@ namespace GreyEmu
         [DllImport("user32.dll")] private static extern IntPtr GetMenu(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool SetMenu(IntPtr hWnd, IntPtr hMenu);
         [DllImport("user32.dll")] private static extern bool DrawMenuBar(IntPtr hWnd);
-        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
@@ -76,7 +77,7 @@ namespace GreyEmu
         [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
 
         private readonly Window _owner;
-        private readonly FrameworkElement _viewport;
+        private FrameworkElement _viewport;
         private readonly Func<bool> _shouldHide;
         private readonly DispatcherTimer _syncTimer;
 
@@ -84,6 +85,7 @@ namespace GreyEmu
         private IntPtr _hwnd = IntPtr.Zero;
         private uint _trackedPid;
         private bool _hidden;
+        private bool _lastTopMost;
         private volatile bool _isActive;
         private int _launchToken;
         private float _volume = 0.85f;
@@ -93,13 +95,15 @@ namespace GreyEmu
         public bool IsRunning => _isActive;
         public string ActiveCoreId { get; private set; } = string.Empty;
 
+        public void SetViewport(FrameworkElement viewport) => _viewport = viewport;
+
         public StandaloneHost(Window owner, FrameworkElement viewport, Func<bool> shouldHide)
         {
             _owner = owner;
             _viewport = viewport;
             _shouldHide = shouldHide;
 
-            _syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+            _syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
             _syncTimer.Tick += (_, _) => OnSyncTick();
         }
 
@@ -147,6 +151,7 @@ namespace GreyEmu
         {
             "xemu_standalone" => Path.Combine(runtimeRootDir, "xemu"),
             "xenia_standalone" => Path.Combine(runtimeRootDir, "xenia"),
+            "pcsx2_standalone" => Path.Combine(runtimeRootDir, "pcsx2"),
             "ppsspp_standalone" => Path.Combine(runtimeRootDir, "ppsspp"),
             "dolphin_standalone" => Path.Combine(runtimeRootDir, "dolphin"),
             "rmg_standalone" => Path.Combine(runtimeRootDir, "rmg"),
@@ -166,6 +171,7 @@ namespace GreyEmu
             {
                 "xemu_standalone" => new[] { "xemu.exe" },
                 "xenia_standalone" => new[] { "xenia_canary.exe", "xenia*.exe" },
+                "pcsx2_standalone" => new[] { "pcsx2-qt.exe", "pcsx2*.exe" },
                 "ppsspp_standalone" => new[] { "PPSSPPWindows64.exe", "PPSSPPWindows.exe", "ppsspp*.exe" },
                 "dolphin_standalone" => new[] { "Dolphin.exe" },
                 "rmg_standalone" => new[] { "RMG.exe" },
@@ -205,7 +211,7 @@ namespace GreyEmu
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
 
-        // ================= RESILIENT RESUMABLE DOWNLOADER (NO 100% -> 0% RESET) =================
+        // ================= RESILIENT RESUMABLE DOWNLOADER =================
 
         private sealed class RangeNotSupportedException : Exception { }
 
@@ -234,13 +240,9 @@ namespace GreyEmu
             string statusPrefix = "Downloading",
             bool useBrowserUserAgent = false)
         {
-            // Rate-limited hosts (like dolphin-emu.org) MUST use 1 persistent resumable stream
-            // so we never trigger multi-connection throttling or discard partial progress.
             if (ShouldAvoidParallelChunks(url))
                 return await DownloadResumableStreamAsync(url, destinationPath, onStatus, onProgress, statusPrefix, useBrowserUserAgent);
 
-            // Fast CDN hosts (GitHub, Adoptium, Buildbot): try 4-stream parallel first,
-            // with immediate abort on unsupported Range so it never wastes progress.
             try
             {
                 if (await TryParallelDownloadAsync(url, destinationPath, onStatus, onProgress, statusPrefix, useBrowserUserAgent))
@@ -409,7 +411,6 @@ namespace GreyEmu
             long expectedTotal = -1;
             long received = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
 
-            // Check expected size first via HEAD so we can validate existing .part cache
             try
             {
                 using var headCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
@@ -421,7 +422,6 @@ namespace GreyEmu
             }
             catch { }
 
-            // If cached .part file is already 100% complete, reuse it directly
             if (expectedTotal > 0 && received == expectedTotal)
             {
                 onProgress?.Invoke(100);
@@ -548,7 +548,6 @@ namespace GreyEmu
                         await fs.FlushAsync();
                     }
 
-                    // Finished cleanly if expectedTotal matches (or server didn't send Content-Length)
                     if (expectedTotal <= 0 || received >= expectedTotal)
                     {
                         onProgress?.Invoke(100);
@@ -557,7 +556,6 @@ namespace GreyEmu
                         return true;
                     }
 
-                    // Server closed stream early — resume seamlessly without losing a single byte
                     int curPct = (int)Math.Floor(Math.Clamp((double)received * 100.0 / expectedTotal, 0.0, 100.0));
                     onStatus($"Resuming {curPct}%...");
                     await Task.Delay(800);
@@ -589,7 +587,6 @@ namespace GreyEmu
                 using var fs = File.OpenRead(path);
                 if (fs.Read(hdr) < 6) return false;
                 if (isZip) return hdr[0] == 0x50 && hdr[1] == 0x4B;
-                // 7z magic: 37 7A BC AF 27 1C
                 return hdr[0] == 0x37 && hdr[1] == 0x7A && hdr[2] == 0xBC && hdr[3] == 0xAF && hdr[4] == 0x27 && hdr[5] == 0x1C;
             }
             catch { return false; }
@@ -604,6 +601,9 @@ namespace GreyEmu
 
             if (coreId.Equals("dolphin_standalone", StringComparison.OrdinalIgnoreCase))
                 return await DownloadDolphinAsync(http, runtimeRootDir, targetDir, onStatus, onProgress);
+
+            if (coreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase))
+                return await DownloadPcsx2Async(http, runtimeRootDir, targetDir, onStatus, onProgress);
 
             var (apis, predicate, label) = coreId.ToLowerInvariant() switch
             {
@@ -709,11 +709,83 @@ namespace GreyEmu
             finally { try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { } }
         }
 
+        private static async Task<(bool Ok, string Status)> DownloadPcsx2Async(
+            HttpClient http, string runtimeRootDir, string targetDir, Action<string> onStatus, Action<double?>? onProgress)
+        {
+            string tempArchive = Path.Combine(Path.GetTempPath(), $"greyemu_pcsx2_{Guid.NewGuid():N}.7z");
+            try
+            {
+                onProgress?.Invoke(null);
+                onStatus("Fetching PCSX2...");
+                string? archiveUrl = null;
+
+                using (var doc = JsonDocument.Parse(await http.GetStringAsync("https://api.github.com/repos/PCSX2/pcsx2/releases?per_page=10")))
+                {
+                    foreach (var rel in doc.RootElement.EnumerateArray())
+                    {
+                        if (rel.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean()) continue;
+                        if (!rel.TryGetProperty("assets", out var assets)) continue;
+                        foreach (var asset in assets.EnumerateArray())
+                        {
+                            string name = asset.GetProperty("name").GetString() ?? "";
+                            string dl = asset.GetProperty("browser_download_url").GetString() ?? "";
+                            if ((name.EndsWith(".7z", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) &&
+                                name.Contains("windows", StringComparison.OrdinalIgnoreCase) &&
+                                name.Contains("x64", StringComparison.OrdinalIgnoreCase) &&
+                                name.Contains("Qt", StringComparison.OrdinalIgnoreCase) &&
+                                !name.Contains("symbols", StringComparison.OrdinalIgnoreCase) &&
+                                !name.Contains("pdb", StringComparison.OrdinalIgnoreCase))
+                            {
+                                archiveUrl = dl;
+                                break;
+                            }
+                        }
+                        if (archiveUrl != null) break;
+                    }
+                }
+
+                if (string.IsNullOrEmpty(archiveUrl)) return (false, "Release Not Found");
+
+                bool isZip = archiveUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+                if (isZip) tempArchive = Path.ChangeExtension(tempArchive, ".zip");
+
+                bool downloaded = await DownloadFileWithProgressAsync(http, archiveUrl, tempArchive, onStatus, onProgress, "Downloading");
+                if (!downloaded) return (false, "Download Failed");
+                if (!HasValidArchiveHeader(tempArchive, isZip)) return (false, "Corrupt Archive");
+
+                onProgress?.Invoke(null);
+                onStatus("Extracting PCSX2...");
+                bool extracted;
+                if (isZip)
+                {
+                    extracted = await Task.Run(() =>
+                    {
+                        if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+                        Directory.CreateDirectory(targetDir);
+                        ZipFile.ExtractToDirectory(tempArchive, targetDir, overwriteFiles: true);
+                        PreparePortableLayout(targetDir, "pcsx2_standalone");
+                        return true;
+                    });
+                }
+                else
+                {
+                    if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+                    Directory.CreateDirectory(targetDir);
+                    extracted = await Extract7zArchiveAsync(http, runtimeRootDir, tempArchive, targetDir, onStatus);
+                    if (extracted) PreparePortableLayout(targetDir, "pcsx2_standalone");
+                }
+
+                if (!extracted) return (false, "7z Extract Failed");
+                return IsInstalled(runtimeRootDir, "pcsx2_standalone") ? (true, "Installed") : (false, "EXE Not Found");
+            }
+            catch { return (false, "Download Failed"); }
+            finally { try { if (File.Exists(tempArchive)) File.Delete(tempArchive); } catch { } }
+        }
+
         private static async Task<string?> ResolveDolphinArchiveUrlAsync(HttpClient http)
         {
             var candidateUrls = new List<string>();
 
-            // 1) Official Dolphin download page (browser User-Agent)
             try
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -729,7 +801,6 @@ namespace GreyEmu
             }
             catch { }
 
-            // 2) Latest release tags from Dolphin GitHub repo -> official CDN
             try
             {
                 using var doc = JsonDocument.Parse(await http.GetStringAsync("https://api.github.com/repos/dolphin-emu/dolphin/tags?per_page=25"));
@@ -745,7 +816,6 @@ namespace GreyEmu
             }
             catch { }
 
-            // 3) Known stable official CDN tags
             foreach (string stableTag in new[] { "2609b", "2609a", "2609", "2606a", "2606", "2603a", "2512", "2509" })
             {
                 string u = $"https://dl.dolphin-emu.org/releases/{stableTag}/dolphin-{stableTag}-x64.7z";
@@ -868,7 +938,7 @@ namespace GreyEmu
                 if (resp.IsSuccessStatusCode)
                 {
                     await File.WriteAllBytesAsync(local7zr, await resp.Content.ReadAsByteArrayAsync());
-                    onStatus("Extracting Dolphin...");
+                    onStatus("Extracting...");
                     if (await Task.Run(() => RunExtractorProcess(local7zr, new[] { "x", archivePath, $"-o{destinationDir}", "-y" }, destinationDir)))
                         return true;
                 }
@@ -895,6 +965,13 @@ namespace GreyEmu
                     string exeDir = Directory.EnumerateFiles(engineDir, "*.exe", SearchOption.AllDirectories)
                         .Select(Path.GetDirectoryName).FirstOrDefault(d => !string.IsNullOrEmpty(d)) ?? engineDir;
                     Directory.CreateDirectory(Path.Combine(exeDir, "user"));
+                }
+                else if (coreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase))
+                {
+                    string exeDir = Directory.EnumerateFiles(engineDir, "*.exe", SearchOption.AllDirectories)
+                        .Select(Path.GetDirectoryName).FirstOrDefault(d => !string.IsNullOrEmpty(d)) ?? engineDir;
+                    string portableIni = Path.Combine(exeDir, "portable.ini");
+                    if (!File.Exists(portableIni)) File.WriteAllText(portableIni, string.Empty);
                 }
             }
             catch { }
@@ -982,6 +1059,64 @@ namespace GreyEmu
                         break;
                     }
 
+                    case "pcsx2_standalone":
+                    {
+                        string ps2BiosDir = Path.Combine(systemDir, "pcsx2", "bios");
+                        if (!SystemCatalog.IsBiosReady("ps2", systemDir))
+                        {
+                            error = "PlayStation 2 requires a valid PS2 BIOS (.bin / .rom0) in System\\pcsx2\\bios.";
+                            return false;
+                        }
+
+                        string portableIni = Path.Combine(workDir, "portable.ini");
+                        if (!File.Exists(portableIni)) File.WriteAllText(portableIni, string.Empty);
+
+                        string pcsx2BiosDir = Path.Combine(workDir, "bios");
+                        Directory.CreateDirectory(pcsx2BiosDir);
+                        foreach (string f in Directory.EnumerateFiles(ps2BiosDir))
+                        {
+                            string dst = Path.Combine(pcsx2BiosDir, Path.GetFileName(f));
+                            if (!File.Exists(dst)) File.Copy(f, dst, overwrite: false);
+                        }
+
+                        string inisDir = Path.Combine(workDir, "inis");
+                        Directory.CreateDirectory(inisDir);
+                        string pcsx2Ini = Path.Combine(inisDir, "PCSX2.ini");
+                        string iniContent = File.Exists(pcsx2Ini) ? File.ReadAllText(pcsx2Ini) : "[UI]\n";
+                        if (!iniContent.Contains("[UI]")) iniContent = "[UI]\n" + iniContent;
+
+                        foreach (var kv in new[] {
+                            ("SetupWizardIncomplete", "false"),
+                            ("ConfirmShutdown", "false"),
+                            ("StartPaused", "false"),
+                            ("StartFullscreen", "false"),
+                            ("ShowStatusBar", "false"),
+                            ("RenderToSeparateWindow", "true"),
+                            ("HideMainWindowWhenRunning", "true")
+                        })
+                        {
+                            string pattern = $@"(?m)^{kv.Item1}\s*=.*$";
+                            string line = $"{kv.Item1} = {kv.Item2}";
+                            iniContent = Regex.IsMatch(iniContent, pattern)
+                                ? Regex.Replace(iniContent, pattern, line)
+                                : iniContent.Replace("[UI]", "[UI]\n" + line);
+                        }
+
+                        if (!iniContent.Contains("[Pad1]"))
+                        {
+                            iniContent += "\n[InputSources]\nKeyboard = true\nMouse = true\nSDL = true\nXInput = true\n\n[Pad1]\nType = DualShock2\nUp = Keyboard/Up\nDown = Keyboard/Down\nLeft = Keyboard/Left\nRight = Keyboard/Right\nLUp = Keyboard/W\nLDown = Keyboard/S\nLLeft = Keyboard/A\nLRight = Keyboard/D\nCross = Keyboard/Z\nCircle = Keyboard/X\nSquare = Keyboard/C\nTriangle = Keyboard/V\nStart = Keyboard/Return\nSelect = Keyboard/Backspace\nL1 = Keyboard/Q\nR1 = Keyboard/E\nL2 = Keyboard/1\nR2 = Keyboard/3\n";
+                        }
+
+                        File.WriteAllText(pcsx2Ini, iniContent);
+
+                        psi.ArgumentList.Add("-batch");
+                        psi.ArgumentList.Add("-fastboot");
+                        psi.ArgumentList.Add("--");
+                        psi.ArgumentList.Add(fullRom);
+                        titleHint = "PCSX2";
+                        break;
+                    }
+
                     case "ppsspp_standalone":
                     {
                         psi.ArgumentList.Add(fullRom);
@@ -1066,6 +1201,7 @@ namespace GreyEmu
             _process = proc;
             ActiveCoreId = coreId;
             _isActive = true;
+            _lastTopMost = false;
             _ = DockWindowAsync(proc, token, titleHint, existingWindows);
             return true;
         }
@@ -1103,7 +1239,7 @@ namespace GreyEmu
                     return true;
                 }
 
-                if (!existingWindows.Contains(hWnd) && byTitle == IntPtr.Zero)
+                if (existingWindows.Count > 0 && !existingWindows.Contains(hWnd) && byTitle == IntPtr.Zero)
                 {
                     var title = new StringBuilder(128);
                     GetWindowText(hWnd, title, title.Capacity);
@@ -1119,9 +1255,10 @@ namespace GreyEmu
         private void ApplySeamlessStyle(IntPtr hwnd)
         {
             IntPtr ownerHwnd = new WindowInteropHelper(_owner).Handle;
+            bool isPs2 = ActiveCoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase);
 
-            ShowWindow(hwnd, SW_HIDE);
-            if (GetMenu(hwnd) != IntPtr.Zero)
+            ShowWindowAsync(hwnd, SW_HIDE);
+            if (!isPs2 && GetMenu(hwnd) != IntPtr.Zero)
             {
                 SetMenu(hwnd, IntPtr.Zero);
                 DrawMenuBar(hwnd);
@@ -1137,7 +1274,8 @@ namespace GreyEmu
             exStyle |= WS_EX_TOOLWINDOW;
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
 
-            if (ownerHwnd != IntPtr.Zero) SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, ownerHwnd);
+            if (ownerHwnd != IntPtr.Zero && !isPs2)
+                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, ownerHwnd);
 
             try { int noRound = 1; DwmSetWindowAttribute(hwnd, 33, ref noRound, sizeof(int)); } catch { }
             _hidden = true;
@@ -1168,25 +1306,18 @@ namespace GreyEmu
 
             if (_owner.WindowState == WindowState.Minimized || !_owner.IsVisible || _shouldHide())
             {
-                if (!_hidden) { ShowWindow(_hwnd, SW_HIDE); _hidden = true; }
+                if (!_hidden) { ShowWindowAsync(_hwnd, SW_HIDE); _hidden = true; }
                 return;
             }
 
             if (!TryComputeViewportRect(out int x, out int y, out int w, out int h)) return;
 
-            if (GetMenu(_hwnd) != IntPtr.Zero)
+            bool isPs2 = ActiveCoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase);
+
+            if (!isPs2 && GetMenu(_hwnd) != IntPtr.Zero)
             {
                 SetMenu(_hwnd, IntPtr.Zero);
                 DrawMenuBar(_hwnd);
-                forceFrameChanged = true;
-            }
-
-            long style = GetWindowLongPtrW(_hwnd, GWL_STYLE).ToInt64();
-            if ((style & (WS_CAPTION | WS_THICKFRAME | WS_BORDER)) != 0)
-            {
-                style &= ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_BORDER | WS_DLGFRAME);
-                style |= WS_POPUP;
-                SetWindowLongPtrW(_hwnd, GWL_STYLE, new IntPtr(style));
                 forceFrameChanged = true;
             }
 
@@ -1194,12 +1325,27 @@ namespace GreyEmu
             if (!forceFrameChanged && GetWindowRect(_hwnd, out RECT r))
                 differs = Math.Abs(r.Left - x) > 1 || Math.Abs(r.Top - y) > 1 || Math.Abs((r.Right - r.Left) - w) > 1 || Math.Abs((r.Bottom - r.Top) - h) > 1;
 
-            if (differs || forceFrameChanged)
-                SetWindowPos(_hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
+            if (isPs2)
+            {
+                IntPtr fg = GetForegroundWindow();
+                IntPtr ownerHwnd = new WindowInteropHelper(_owner).Handle;
+                bool wantTopMost = (fg == ownerHwnd || fg == _hwnd);
+
+                if (differs || forceFrameChanged || wantTopMost != _lastTopMost)
+                {
+                    _lastTopMost = wantTopMost;
+                    IntPtr zOrder = wantTopMost ? new IntPtr(-1) : new IntPtr(-2);
+                    SetWindowPos(_hwnd, zOrder, x, y, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
+                }
+            }
+            else if (differs || forceFrameChanged)
+            {
+                SetWindowPos(_hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
+            }
 
             if (_hidden)
             {
-                ShowWindow(_hwnd, activate ? SW_SHOW : SW_SHOWNA);
+                ShowWindowAsync(_hwnd, activate ? SW_SHOW : SW_SHOWNA);
                 _hidden = false;
                 if (activate) SetForegroundWindow(_hwnd);
             }
@@ -1209,8 +1355,35 @@ namespace GreyEmu
         {
             if (!_isActive) { _syncTimer.Stop(); return; }
 
+            if (!_hidden && _process != null && !_process.HasExited && ActiveCoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase) && (_hwnd == IntPtr.Zero || !IsWindow(_hwnd) || !IsWindowVisible(_hwnd)))
+            {
+                IntPtr activeWin = FindGameWindow(_process.Id, "PCSX2", new HashSet<IntPtr>());
+                if (activeWin != IntPtr.Zero && activeWin != _hwnd && IsWindow(activeWin))
+                {
+                    _hwnd = activeWin;
+                    GetWindowThreadProcessId(activeWin, out _trackedPid);
+                    ApplySeamlessStyle(activeWin);
+                    SyncBounds(forceFrameChanged: true, activate: false);
+                    return;
+                }
+            }
+
             if (_hwnd == IntPtr.Zero || !IsWindow(_hwnd))
             {
+                if (_process != null && !_process.HasExited)
+                {
+                    IntPtr newHwnd = FindGameWindow(_process.Id, ActiveCoreId, new HashSet<IntPtr>());
+                    if (newHwnd != IntPtr.Zero && IsWindow(newHwnd))
+                    {
+                        _hwnd = newHwnd;
+                        GetWindowThreadProcessId(newHwnd, out _trackedPid);
+                        ApplySeamlessStyle(newHwnd);
+                        SyncBounds(forceFrameChanged: true, activate: true);
+                        return;
+                    }
+                    return;
+                }
+
                 _syncTimer.Stop();
                 _hwnd = IntPtr.Zero;
                 _trackedPid = 0;
@@ -1343,6 +1516,7 @@ namespace GreyEmu
             _hwnd = IntPtr.Zero;
             _trackedPid = 0;
             _hidden = false;
+            _lastTopMost = false;
 
             if (hwnd != IntPtr.Zero && IsWindow(hwnd))
             {
