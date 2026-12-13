@@ -246,6 +246,7 @@ namespace GreyEmu
         public MainWindow()
         {
             InitializeComponent();
+            Loaded += async (_, _) => await UpdateChecker.EnforceLatestVersionAsync();
 
             SourceInitialized += (_, _) =>
             {
