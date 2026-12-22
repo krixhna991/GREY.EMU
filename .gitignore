@@ -15,3 +15,5 @@ library.json
 crash.log
 .vs/
 *.user
+Releases/
+Output/
