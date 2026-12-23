@@ -30,6 +30,46 @@ namespace GreyEmu
         public static readonly string[] FpsOptions = { "Auto", "60", "30", "15" };
         public static readonly string[] PointerOptions = { "Touch", "Mouse", "None" };
 
+        // FreeJ2ME-Plus names Num1..9 after PC Numpad layout (7-8-9 top, 1-2-3 bottom),
+        // so Phone 1-2-3 map to input_Num7-8-9 and Phone 7-8-9 map to input_Num1-2-3.
+        private static readonly Dictionary<string, int> PhoneAlignedNumConfCodes = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["input_Num0"] = 48, // Phone 0 -> '0'
+            ["input_Num7"] = 49, // Phone 1 (Top-Left)  -> '1'
+            ["input_Num8"] = 50, // Phone 2 (Top-Mid)   -> '2'
+            ["input_Num9"] = 51, // Phone 3 (Top-Right) -> '3'
+            ["input_Num4"] = 52, // Phone 4 (Mid-Left)  -> '4'
+            ["input_Num5"] = 53, // Phone 5 (Center)    -> '5'
+            ["input_Num6"] = 54, // Phone 6 (Mid-Right) -> '6'
+            ["input_Num1"] = 55, // Phone 7 (Bot-Left)  -> '7'
+            ["input_Num2"] = 56, // Phone 8 (Bot-Mid)   -> '8'
+            ["input_Num3"] = 57  // Phone 9 (Bot-Right) -> '9'
+        };
+
+        private static readonly Dictionary<string, (string ConfKey, int DefaultVk)> KeypadMap = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["J:4"] = ("input_ArrowUp", 0x26),      // Up (38)
+            ["J:5"] = ("input_ArrowDown", 0x28),    // Down (40)
+            ["J:6"] = ("input_ArrowLeft", 0x25),    // Left (37)
+            ["J:7"] = ("input_ArrowRight", 0x27),   // Right (39)
+            ["J:8"] = ("input_Fire", 0x0D),         // Java VK_ENTER (10) -> Win32 VK_RETURN (0x0D)
+            ["J:9"] = ("input_LeftSoft", 0x51),     // Q (81)
+            ["J:1"] = ("input_RightSoft", 0x57),    // W (87)
+            ["J:0"] = ("input_CLR", 0x41),          // A (65) - Back / Clear
+            ["K:0"] = ("input_Num0", 0x30),         // Phone 0 -> '0' (48)
+            ["K:1"] = ("input_Num7", 0x31),         // Phone 1 (Top-Left)  -> '1' (49)
+            ["K:2"] = ("input_Num8", 0x32),         // Phone 2 (Top-Mid)   -> '2' (50)
+            ["K:3"] = ("input_Num9", 0x33),         // Phone 3 (Top-Right) -> '3' (51)
+            ["K:4"] = ("input_Num4", 0x34),         // Phone 4 (Mid-Left)  -> '4' (52)
+            ["K:5"] = ("input_Num5", 0x35),         // Phone 5 (Center)    -> '5' (53)
+            ["K:6"] = ("input_Num6", 0x36),         // Phone 6 (Mid-Right) -> '6' (54)
+            ["K:7"] = ("input_Num1", 0x37),         // Phone 7 (Bot-Left)  -> '7' (55)
+            ["K:8"] = ("input_Num2", 0x38),         // Phone 8 (Bot-Mid)   -> '8' (56)
+            ["K:9"] = ("input_Num3", 0x39),         // Phone 9 (Bot-Right) -> '9' (57)
+            ["K:10"] = ("input_Star", 0x45),        // E (69)
+            ["K:11"] = ("input_Pound", 0x52)        // R (82)
+        };
+
         private const int GWL_STYLE = -16, GWL_EXSTYLE = -20, GWLP_HWNDPARENT = -8;
         private const long WS_CAPTION = 0x00C00000L, WS_THICKFRAME = 0x00040000L, WS_MINIMIZEBOX = 0x00020000L;
         private const long WS_MAXIMIZEBOX = 0x00010000L, WS_SYSMENU = 0x00080000L, WS_BORDER = 0x00800000L;
@@ -41,9 +81,61 @@ namespace GreyEmu
         private const uint WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101;
         private const int SRCCOPY = 0x00CC0020;
 
+        private const uint INPUT_KEYBOARD = 1;
+        private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+        private const int VK_LBUTTON = 0x01;
+        private const int VK_RBUTTON = 0x02;
+        private const int SM_SWAPBUTTON = 23;
+        private const long MinVirtualKeyHoldMs = 55;
+
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT { public int Left, Top, Right, Bottom; }
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT
+        {
+            public uint type;
+            public InputUnion U;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct InputUnion
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+            [FieldOffset(0)] public HARDWAREINPUT hi;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HARDWAREINPUT
+        {
+            public uint uMsg;
+            public ushort wParamL;
+            public ushort wParamH;
+        }
 
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -57,9 +149,13 @@ namespace GreyEmu
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string? lpszClass, string? lpszWindow);
         [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+        [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
@@ -75,6 +171,10 @@ namespace GreyEmu
         private readonly FrameworkElement _clientSlot;
         private readonly Func<bool> _shouldHide;
         private readonly DispatcherTimer _syncTimer;
+        private readonly DispatcherTimer _keyReleaseTimer;
+        private readonly Dictionary<string, int> _activeKeyMap = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<int, long> _heldVirtualKeys = new();
+        private readonly HashSet<int> _pendingVirtualKeys = new();
 
         private Process? _process;
         private IntPtr _hwnd = IntPtr.Zero;
@@ -94,9 +194,146 @@ namespace GreyEmu
             _clientSlot = clientSlot;
             _shouldHide = shouldHide;
 
+            foreach (var kv in KeypadMap)
+                _activeKeyMap[kv.Key] = kv.Value.DefaultVk;
+
             _syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
             _syncTimer.Tick += (_, _) => OnSyncTick();
+
+            _keyReleaseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _keyReleaseTimer.Tick += (_, _) => OnKeyReleaseTick();
         }
+
+        private static void EnsureTopRowNumericBindings(string systemDir)
+        {
+            try
+            {
+                string confDir = Path.Combine(systemDir, "freej2me_system");
+                string confPath = Path.Combine(confDir, "freej2me.conf");
+
+                if (!File.Exists(confPath))
+                {
+                    Directory.CreateDirectory(confDir);
+                    File.WriteAllLines(confPath, new[]
+                    {
+                        "input_ArrowDown:40",
+                        "input_ArrowLeft:37",
+                        "input_ArrowRight:39",
+                        "input_ArrowUp:38",
+                        "input_CLR:65",
+                        "input_FastForward:32",
+                        "input_Fire:10",
+                        "input_HideRestore:90",
+                        "input_LeftSoft:81",
+                        "input_Num0:48",
+                        "input_Num1:55",
+                        "input_Num2:56",
+                        "input_Num3:57",
+                        "input_Num4:52",
+                        "input_Num5:53",
+                        "input_Num6:54",
+                        "input_Num7:49",
+                        "input_Num8:50",
+                        "input_Num9:51",
+                        "input_PauseResume:88",
+                        "input_Pound:82",
+                        "input_RightSoft:87",
+                        "input_Screenshot:67",
+                        "input_Star:69",
+                        "logLevel:2",
+                        "numsynths:4",
+                        "sound:on",
+                        "soundfont:Default",
+                        "textfont:Default"
+                    });
+                    return;
+                }
+
+                string[] lines = File.ReadAllLines(confPath);
+                bool modified = false;
+
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string trimmed = lines[i].Trim();
+                    if (!trimmed.StartsWith("input_Num", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    int colon = trimmed.IndexOf(':');
+                    if (colon <= 9) continue;
+
+                    string key = trimmed[..colon].Trim();
+                    if (!PhoneAlignedNumConfCodes.TryGetValue(key, out int desiredCode)) continue;
+
+                    string digitPart = key[9..];
+                    if (digitPart.Length != 1 || digitPart[0] < '0' || digitPart[0] > '9') continue;
+                    int digit = digitPart[0] - '0';
+
+                    string valStr = trimmed[(colon + 1)..].Trim();
+                    if (!int.TryParse(valStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int currentCode)) continue;
+
+                    // Migrate default Numpad bindings (96..105) or un-swapped top-row bindings (48+digit)
+                    // to phone-aligned top-row keys so 1-2-3 are top row and 7-8-9 are bottom row.
+                    if (currentCode != desiredCode &&
+                        ((currentCode >= 96 && currentCode <= 105) || currentCode == 48 + digit))
+                    {
+                        lines[i] = $"{key}:{desiredCode}";
+                        modified = true;
+                    }
+                }
+
+                if (modified)
+                    File.WriteAllLines(confPath, lines);
+            }
+            catch { }
+        }
+
+        private void LoadKeyMapFromConfig(string systemDir)
+        {
+            _activeKeyMap.Clear();
+            foreach (var kv in KeypadMap)
+                _activeKeyMap[kv.Key] = kv.Value.DefaultVk;
+
+            try
+            {
+                string confPath = Path.Combine(systemDir, "freej2me_system", "freej2me.conf");
+                if (!File.Exists(confPath)) return;
+
+                var confValues = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (string rawLine in File.ReadLines(confPath))
+                {
+                    string line = rawLine.Trim();
+                    if (line.Length == 0 || line.StartsWith('#')) continue;
+                    int colon = line.IndexOf(':');
+                    if (colon <= 0) continue;
+
+                    string key = line[..colon].Trim();
+                    string valStr = line[(colon + 1)..].Trim();
+                    if (int.TryParse(valStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int javaCode))
+                        confValues[key] = javaCode;
+                }
+
+                foreach (var kv in KeypadMap)
+                {
+                    if (confValues.TryGetValue(kv.Value.ConfKey, out int javaCode))
+                    {
+                        int vk = JavaKeyCodeToWinVk(javaCode);
+                        if (vk > 0 && vk < 0xFF)
+                            _activeKeyMap[kv.Key] = vk;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static int JavaKeyCodeToWinVk(int javaCode) => javaCode switch
+        {
+            10 => 0x0D,  // Java VK_ENTER -> Win32 VK_RETURN
+            16 => 0x10,  // VK_SHIFT
+            17 => 0x11,  // VK_CONTROL
+            18 => 0x12,  // VK_ALT
+            127 => 0x2E, // VK_DELETE
+            155 => 0x2D, // VK_INSERT
+            _ => javaCode
+        };
 
         public void SetAudio(float volume, bool muted)
         {
@@ -324,6 +561,9 @@ namespace GreyEmu
             string? javaExe = FindJavaExe(runtimeJreDir, preferWindowless: true);
             if (string.IsNullOrEmpty(javaExe)) { error = "Java Runtime not found. Click Update on FreeJ2ME-Plus in Core Manager."; return false; }
 
+            EnsureTopRowNumericBindings(systemDir);
+            LoadKeyMapFromConfig(systemDir);
+
             var (w, h) = ParseResolution(resolution, rotate);
             int maxDim = Math.Max(w, h);
             int scale = maxDim <= 220 ? 3 : (maxDim <= 440 ? 2 : 1);
@@ -480,6 +720,7 @@ namespace GreyEmu
 
             if (_hwnd == IntPtr.Zero || !IsWindow(_hwnd))
             {
+                ReleaseAllHeldKeys();
                 _syncTimer.Stop();
                 _hwnd = IntPtr.Zero;
                 _trackedPid = 0;
@@ -551,33 +792,173 @@ namespace GreyEmu
             }
         }
 
-        public void SendVirtualKey(string tag, bool pressed)
+        private static bool IsPrimaryMouseButtonDown()
+        {
+            int primaryBtn = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
+            return (GetAsyncKeyState(primaryBtn) & 0x8000) != 0;
+        }
+
+        private static bool IsExtendedVirtualKey(int vk) =>
+            vk is 0x21 or 0x22 or 0x23 or 0x24 or 0x25 or 0x26 or 0x27 or 0x28 or 0x2D or 0x2E;
+
+        private int MapTagToVirtualKey(string tag)
+        {
+            if (_activeKeyMap.TryGetValue(tag, out int vk)) return vk;
+            return KeypadMap.TryGetValue(tag, out var def) ? def.DefaultVk : 0;
+        }
+
+        private void DispatchKeyToJ2me(int vk, bool pressed)
         {
             if (_hwnd == IntPtr.Zero || !IsWindow(_hwnd)) return;
 
-            int vk = tag switch
+            bool isExt = IsExtendedVirtualKey(vk);
+            uint scan = MapVirtualKey((uint)vk, 0);
+
+            if (GetForegroundWindow() == _hwnd)
             {
-                "J:4" => 0x26, "J:5" => 0x28, "J:6" => 0x25, "J:7" => 0x27,
-                "J:8" => 0x0D, "J:9" => 0x51, "J:1" => 0x57, "J:0" => 0x57,
-                "K:0" => 0x30, "K:1" => 0x31, "K:2" => 0x32, "K:3" => 0x33, "K:4" => 0x34,
-                "K:5" => 0x35, "K:6" => 0x36, "K:7" => 0x37, "K:8" => 0x38, "K:9" => 0x39,
-                "K:10" => 0x45, "K:11" => 0x52,
-                _ => 0
-            };
-            if (vk == 0) return;
+                var input = new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    U = new InputUnion
+                    {
+                        ki = new KEYBDINPUT
+                        {
+                            wVk = (ushort)vk,
+                            wScan = (ushort)scan,
+                            dwFlags = (isExt ? KEYEVENTF_EXTENDEDKEY : 0u) | (pressed ? 0u : KEYEVENTF_KEYUP),
+                            time = 0,
+                            dwExtraInfo = IntPtr.Zero
+                        }
+                    }
+                };
+                if (SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>()) > 0)
+                    return;
+            }
 
             IntPtr target = FindWindowEx(_hwnd, IntPtr.Zero, "SunAwtCanvas", null);
             if (target == IntPtr.Zero) target = _hwnd;
 
-            uint scan = MapVirtualKey((uint)vk, 0);
-            uint lParam = 1u | (scan << 16);
+            uint lParam = 1u | (scan << 16) | (isExt ? (1u << 24) : 0u);
             if (!pressed) lParam |= (1u << 30) | (1u << 31);
 
             PostMessage(target, pressed ? WM_KEYDOWN : WM_KEYUP, new IntPtr(vk), new IntPtr(unchecked((int)lParam)));
         }
 
+        private async Task PressVirtualKeyAsync(int vk, int token)
+        {
+            if (!_pendingVirtualKeys.Add(vk)) return;
+
+            try
+            {
+                if (_hwnd == IntPtr.Zero || !IsWindow(_hwnd) || _hidden) return;
+
+                bool needsFocus = GetForegroundWindow() != _hwnd;
+                if (needsFocus)
+                {
+                    SetForegroundWindow(_hwnd);
+                    await Task.Delay(15);
+                }
+
+                if (token != _launchToken || !_isActive || _hwnd == IntPtr.Zero || !IsWindow(_hwnd) || _hidden)
+                    return;
+
+                if (GetForegroundWindow() != _hwnd)
+                    SetForegroundWindow(_hwnd);
+
+                DispatchKeyToJ2me(vk, pressed: true);
+                _heldVirtualKeys[vk] = Environment.TickCount64;
+
+                if (!_keyReleaseTimer.IsEnabled)
+                    _keyReleaseTimer.Start();
+            }
+            finally
+            {
+                _pendingVirtualKeys.Remove(vk);
+            }
+        }
+
+        private void OnKeyReleaseTick()
+        {
+            if (!_isActive || _hwnd == IntPtr.Zero || !IsWindow(_hwnd))
+            {
+                ReleaseAllHeldKeys();
+                return;
+            }
+
+            if (_heldVirtualKeys.Count == 0)
+            {
+                if (_pendingVirtualKeys.Count == 0)
+                    _keyReleaseTimer.Stop();
+                return;
+            }
+
+            if (IsPrimaryMouseButtonDown()) return;
+
+            long now = Environment.TickCount64;
+            List<int>? toRelease = null;
+
+            foreach (var kv in _heldVirtualKeys)
+            {
+                if (now - kv.Value >= MinVirtualKeyHoldMs)
+                    (toRelease ??= new List<int>()).Add(kv.Key);
+            }
+
+            if (toRelease == null) return;
+
+            foreach (int vk in toRelease)
+            {
+                _heldVirtualKeys.Remove(vk);
+                DispatchKeyToJ2me(vk, pressed: false);
+            }
+
+            if (_heldVirtualKeys.Count == 0 && _pendingVirtualKeys.Count == 0)
+                _keyReleaseTimer.Stop();
+        }
+
+        private void ReleaseAllHeldKeys()
+        {
+            _keyReleaseTimer.Stop();
+            _pendingVirtualKeys.Clear();
+
+            if (_heldVirtualKeys.Count == 0) return;
+
+            var keys = _heldVirtualKeys.Keys.ToList();
+            _heldVirtualKeys.Clear();
+
+            foreach (int vk in keys)
+                DispatchKeyToJ2me(vk, pressed: false);
+        }
+
+        public void SendVirtualKey(string tag, bool pressed)
+        {
+            if (!_isActive || _hwnd == IntPtr.Zero || !IsWindow(_hwnd) || _hidden) return;
+
+            int vk = MapTagToVirtualKey(tag);
+            if (vk == 0) return;
+
+            if (pressed)
+            {
+                if (_heldVirtualKeys.ContainsKey(vk)) return;
+                _ = PressVirtualKeyAsync(vk, _launchToken);
+            }
+            else
+            {
+                if (IsPrimaryMouseButtonDown()) return;
+
+                if (_heldVirtualKeys.TryGetValue(vk, out long pressedAt) &&
+                    Environment.TickCount64 - pressedAt >= MinVirtualKeyHoldMs)
+                {
+                    _heldVirtualKeys.Remove(vk);
+                    DispatchKeyToJ2me(vk, pressed: false);
+                    if (_heldVirtualKeys.Count == 0 && _pendingVirtualKeys.Count == 0)
+                        _keyReleaseTimer.Stop();
+                }
+            }
+        }
+
         public void Stop()
         {
+            ReleaseAllHeldKeys();
             _launchToken++;
             _isActive = false;
             _syncTimer.Stop();

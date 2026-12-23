@@ -9,8 +9,7 @@ namespace GreyEmu
 {
     public static class UpdateChecker
     {
-        // Har naye release par is version ko badhana (e.g., "1.0.1" -> "1.0.2")
-        public const string CurrentVersion = "1.0.1";
+        public const string CurrentVersion = "2.0.0";
         private const string LatestReleaseApi = "https://api.github.com/repos/krixhna991/GREY.EMU/releases/latest";
 
         public static async Task EnforceLatestVersionAsync()
@@ -18,7 +17,7 @@ namespace GreyEmu
             try
             {
                 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
-                http.DefaultRequestHeaders.UserAgent.ParseAdd("GreyEmu-Updater/1.0");
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("GreyEmu-Updater/2.0");
 
                 string json = await http.GetStringAsync(LatestReleaseApi);
                 using var doc = JsonDocument.Parse(json);
@@ -34,22 +33,20 @@ namespace GreyEmu
                     latestVer > currentVer)
                 {
                     var result = MessageBox.Show(
-                        $"GREY.EMU ka naya update ({tag}) available hai!\n\nAage chalane ke liye update karna zaroori hai. Kya abhi download karna hai?",
-                        "Update Required - GREY.EMU",
+                        $"GREY.EMU {tag} is available!\n\nWould you like to open the download page now? (You can also continue using this version.)",
+                        "Update Available - GREY.EMU",
                         MessageBoxButton.YesNo,
-                        MessageBoxImage.Warning);
+                        MessageBoxImage.Information);
 
                     if (result == MessageBoxResult.Yes)
                     {
                         Process.Start(new ProcessStartInfo(releaseUrl) { UseShellExecute = true });
                     }
-
-                    Application.Current.Shutdown();
                 }
             }
             catch
             {
-                // Internet off hone par app crash nahi hoga
+                // Offline or API error — silently continue launching
             }
         }
     }
