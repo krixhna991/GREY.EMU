@@ -669,19 +669,6 @@ namespace GreyEmu
 
         private void UpdateJ2meWin7FrameLayout(bool syncNow = true)
         {
-            if (_standaloneHost.IsRunning && _activeRom?.Platform == "PS2")
-            {
-                double vpW2 = GameViewportGrid.ActualWidth, vpH2 = GameViewportGrid.ActualHeight;
-                if (vpW2 <= 60 || vpH2 <= 80) return;
-                double cw2 = Math.Max(320, vpW2 - 17);
-                double ch2 = Math.Max(240, vpH2 - 38);
-                J2meWin7ClientSlot.Width = cw2;
-                J2meWin7ClientSlot.Height = ch2;
-                J2meWin7Frame.Width = vpW2;
-                J2meWin7Frame.Margin = new Thickness(0);
-                if (syncNow) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => { UpdateJ2meWin7FrameLayout(); _standaloneHost.SyncBounds(forceFrameChanged: true); }));
-                return;
-            }
             if (!_j2meHost.IsRunning || _activeRom == null || _activeRom.Platform != "J2ME") return;
             double vpW = GameViewportGrid.ActualWidth, vpH = GameViewportGrid.ActualHeight;
             if (vpW <= 40 || vpH <= 40) return;
@@ -1318,7 +1305,7 @@ namespace GreyEmu
             int installed = 0;
             foreach (var item in _allCoreItems)
             {
-                bool exists = !item.CoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase) && IsCoreInstalled(item.CoreId); if (item.CoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase)) item.CustomStatus = "Coming Soon";
+                bool exists = IsCoreInstalled(item.CoreId);
                 item.IsInstalled = exists;
                 if (exists && !item.IsBusy) item.CustomStatus = null;
                 if (exists) installed++;
@@ -1463,7 +1450,7 @@ namespace GreyEmu
             }
 
             var missing = _allCoreItems
-                .Where(c => !IsCoreInstalled(c.CoreId) && !c.IsBusy && !c.CoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase))
+                .Where(c => !IsCoreInstalled(c.CoreId) && !c.IsBusy )
                 .OrderBy(c => c.Kind == CoreEngineKind.Libretro ? 0 : (c.Kind == CoreEngineKind.J2me ? 1 : 2))
                 .ToList();
 
@@ -1580,7 +1567,6 @@ namespace GreyEmu
 
         private async Task<bool> DownloadStandaloneEngineAsync(CoreCatalogItem item)
         {
-            if (item.CoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase)) { item.CustomStatus = "Coming Soon"; ShowToast("PlayStation 2 (PCSX2) is Coming Soon!"); return false; }
             item.IsBusy = true;
             item.SetProgress(null);
             item.CustomStatus = $"Fetching {item.EngineLabel}...";
@@ -1700,7 +1686,7 @@ namespace GreyEmu
                         .Where(f => SystemCatalog.SupportedRomExtensions.Contains(Path.GetExtension(f)) || Path.GetExtension(f).Equals(".zip", StringComparison.OrdinalIgnoreCase)));
                 else if (File.Exists(path)) collected.Add(path);
             }
-            if (collected.Count > 0) { ImportPaths(collected); ShowToast($"Scanned {collected.Count} dropped file{(collected.Count == 1 ? "" : "s")}"); }
+            if (collected.Count > 0) ImportPaths(collected);
         }
 
         private void UpdateGamePointer(MouseEventArgs e, bool pressed)
@@ -1957,7 +1943,7 @@ namespace GreyEmu
             PrepGameTitle.Text = rom.DisplayName;
             PrepGameSub.Text = rom.CoreLabel;
             RefreshPrepPanelUI(rom);
-            if (rom.Platform != "J2ME" && (!IsStandaloneCore(rom.CoreDllName) || rom.Platform == "PS2"))
+            if (rom.Platform != "J2ME" && !IsStandaloneCore(rom.CoreDllName))
             {
                 LoadCheatsForRom(rom);
                 CheatNameBox.Text = CheatCodeBox.Text = string.Empty;
@@ -1974,10 +1960,10 @@ namespace GreyEmu
             bool needsBios = reqBiosKey != null && !SystemCatalog.IsBiosReady(reqBiosKey, _systemDir);
             bool canBoot = coreReady && !needsBios;
 
-            StandardPrepSection.Visibility = (!isJ2me && (!isStandalone || rom.Platform == "PS2")) ? Visibility.Visible : Visibility.Collapsed;
+            StandardPrepSection.Visibility = (!isJ2me && !isStandalone) ? Visibility.Visible : Visibility.Collapsed;
             J2mePrepSection.Visibility = isJ2me ? Visibility.Visible : Visibility.Collapsed;
             StandalonePrepSection.Visibility = isStandalone ? Visibility.Visible : Visibility.Collapsed;
-            PrepFreshBtn.Visibility = (!isJ2me && (!isStandalone || rom.Platform == "PS2")) ? Visibility.Visible : Visibility.Collapsed;
+            PrepFreshBtn.Visibility = (!isJ2me && !isStandalone) ? Visibility.Visible : Visibility.Collapsed;
 
             if (!coreReady)
             {
@@ -2017,15 +2003,19 @@ namespace GreyEmu
                 StandaloneGpuCombo.SelectedItem = StandaloneHost.GpuRenderers.Contains(rom.GpuRenderer) ? rom.GpuRenderer : "Auto";
                 _isPopulatingPrep = false;
 
-                StandalonePrepRendererSubText.Text = $"{rom.CoreName} • Borderless Docked Hardware Viewport"; if (rom.Platform == "PS2") { PrepAutoSaveBtn.Content = _autoSaveEnabled ? "Auto-Save: ON" : "Auto-Save: OFF"; PrepAutoSaveBtn.Foreground = SystemCatalog.CreateBrush(_autoSaveEnabled ? "#30D158" : "#8E8E93"); PrepAutoSaveStatus.Text = "In-Game: F1 (Save) / F3 (Load)"; UpdatePrepSlotUI(rom, 1, PrepSlot1Btn, PrepSlot1Status, canBoot); UpdatePrepSlotUI(rom, 2, PrepSlot2Btn, PrepSlot2Status, canBoot); UpdatePrepSlotUI(rom, 3, PrepSlot3Btn, PrepSlot3Status, canBoot); }
-                bool showSysRow = rom.Platform is "Xbox" or "Symbian";
+                StandalonePrepRendererSubText.Text = rom.Platform == "PS2"
+                    ? "PCSX2 • Borderless Docked GPU (F1 Save / F3 Load)"
+                    : $"{rom.CoreName} • Borderless Docked Hardware Viewport";
+                bool showSysRow = rom.Platform is "PS2" or "Xbox" or "Symbian";
                 StandalonePrepSysRow.Visibility = showSysRow ? Visibility.Visible : Visibility.Collapsed;
                 if (showSysRow)
                 {
-                    string key = rom.Platform == "Xbox" ? "xbox" : "symbian";
+                    string key = rom.Platform == "PS2" ? "ps2" : (rom.Platform == "Xbox" ? "xbox" : "symbian");
                     bool ready = SystemCatalog.IsBiosReady(key, _systemDir);
-                    StandalonePrepSysTitleText.Text = rom.Platform == "Xbox" ? "XBOX BIOS & HDD FILES" : "SYMBIAN / N-GAGE FIRMWARE";
-                    StandalonePrepSysStatusText.Text = rom.Platform == "Xbox" ? SystemCatalog.GetXboxMissingSummary(_xemuSystemDir) : (ready ? "Firmware Ready ✓" : "Import ROM / RPKG or setup in EKA2L1");
+                    StandalonePrepSysTitleText.Text = rom.Platform == "PS2" ? "PLAYSTATION 2 BIOS" : (rom.Platform == "Xbox" ? "XBOX BIOS & HDD FILES" : "SYMBIAN / N-GAGE FIRMWARE");
+                    StandalonePrepSysStatusText.Text = rom.Platform == "PS2"
+                        ? (ready ? "PS2 BIOS Ready ✓" : "Import PS2 BIOS (.bin / .rom0)")
+                        : (rom.Platform == "Xbox" ? SystemCatalog.GetXboxMissingSummary(_xemuSystemDir) : (ready ? "Firmware Ready ✓" : "Import ROM / RPKG or setup in EKA2L1"));
                     StandalonePrepSysStatusText.Foreground = SystemCatalog.CreateBrush(ready ? "#30D158" : "#FFD452");
                 }
 
@@ -2051,7 +2041,7 @@ namespace GreyEmu
             }
 
             PrepFreshBtn.IsEnabled = canBoot;
-            PrepLaunchBtn.IsEnabled = !_isDownloadingCore; if (rom.Platform.Equals("PS2", StringComparison.OrdinalIgnoreCase)) { PrepCoreMissingBanner.Visibility = Visibility.Visible; PrepCoreMissingText.Text = "PlayStation 2 (PCSX2) support is Coming Soon in a future update."; PrepLaunchBtn.Content = "Coming Soon"; PrepLaunchBtn.IsEnabled = false; PrepFreshBtn.IsEnabled = false; }
+            PrepLaunchBtn.IsEnabled = !_isDownloadingCore;
         }
 
         private void UpdatePrepSlotUI(RomEntry rom, int slot, Button btn, TextBlock statusText, bool canBoot)
@@ -2227,16 +2217,26 @@ namespace GreyEmu
         {
             var duplicates = new List<string>();
             var newlyAdded = new List<RomEntry>();
+            int needsExtractCount = 0;
+            int unsupportedCount = 0;
 
             foreach (string rawPath in paths)
             {
                 if (!File.Exists(rawPath)) continue;
                 string ext = Path.GetExtension(rawPath);
 
-                if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase))
+                if (ext.Equals(".rar", StringComparison.OrdinalIgnoreCase) || ext.Equals(".7z", StringComparison.OrdinalIgnoreCase))
                 {
-                    var (extractedConsoleRoms, directPlatform) = InspectAndHandleZip(rawPath);
-                    if (extractedConsoleRoms.Count > 0)
+                    needsExtractCount++;
+                }
+                else if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    var (extractedConsoleRoms, directPlatform, containsDiscImage) = InspectAndHandleZip(rawPath);
+                    if (containsDiscImage)
+                    {
+                        needsExtractCount++;
+                    }
+                    else if (extractedConsoleRoms.Count > 0)
                     {
                         foreach (string romPath in extractedConsoleRoms) TryAddRom(romPath, duplicates, newlyAdded);
                     }
@@ -2244,10 +2244,18 @@ namespace GreyEmu
                     {
                         TryAddRom(rawPath, duplicates, newlyAdded, forcedPlatform: directPlatform);
                     }
+                    else
+                    {
+                        unsupportedCount++;
+                    }
                 }
                 else if (SystemCatalog.SupportedRomExtensions.Contains(ext))
                 {
                     TryAddRom(rawPath, duplicates, newlyAdded);
+                }
+                else
+                {
+                    unsupportedCount++;
                 }
             }
 
@@ -2263,14 +2271,31 @@ namespace GreyEmu
             UpdateLibraryVisibility();
             foreach (var entry in newlyAdded) _ = LoadOrFetchCoverArtAsync(entry);
             if (duplicates.Count > 0) { DuplicateListText.Text = string.Join("\n", duplicates.Distinct(StringComparer.OrdinalIgnoreCase)); DuplicateOverlay.Visibility = Visibility.Visible; SyncDockedHosts(); }
+
+            if (needsExtractCount > 0 && newlyAdded.Count == 0)
+                ShowToast("Extract .rar / .7z / disc .zip first, then add the .iso / .chd / .cso file", isWarning: true);
+            else if (needsExtractCount > 0)
+                ShowToast($"Added {newlyAdded.Count} game{(newlyAdded.Count == 1 ? "" : "s")} • Extract .rar/.7z/disc .zip first", isWarning: true);
+            else if (newlyAdded.Count > 0)
+                ShowToast($"Added {newlyAdded.Count} game{(newlyAdded.Count == 1 ? "" : "s")} to Library");
+            else if (unsupportedCount > 0 && duplicates.Count == 0)
+                ShowToast("Unsupported file type — use .iso, .chd, .cso, or console ROMs", isWarning: true);
         }
 
-        private (List<string> ExtractedConsoleRoms, string? DirectZipPlatform) InspectAndHandleZip(string zipPath)
+        private (List<string> ExtractedConsoleRoms, string? DirectZipPlatform, bool ContainsDiscImage) InspectAndHandleZip(string zipPath)
         {
             var extracted = new List<string>();
             try
             {
                 using var archive = ZipFile.OpenRead(zipPath);
+                bool hasDiscImage = archive.Entries.Any(e =>
+                {
+                    if (string.IsNullOrEmpty(e.Name)) return false;
+                    string eExt = Path.GetExtension(e.Name).ToLowerInvariant();
+                    return eExt is ".iso" or ".chd" or ".cso" or ".cue" or ".pbp" or ".ccd" or ".gcm" or ".gcz" or ".rvz" or ".wbfs" or ".xiso" or ".gdi" or ".cdi" or ".3ds" or ".cci" or ".cxi" or ".cia";
+                });
+                if (hasDiscImage) return (extracted, null, true);
+
                 var consoleEntries = archive.Entries
                     .Where(e => !string.IsNullOrEmpty(e.Name) &&
                                 (SystemCatalog.ExtractableConsoleExtensions.Contains(Path.GetExtension(e.Name)) ||
@@ -2285,7 +2310,7 @@ namespace GreyEmu
                         if (!File.Exists(target)) entry.ExtractToFile(target, overwrite: false);
                         extracted.Add(target);
                     }
-                    return (extracted, null);
+                    return (extracted, null, false);
                 }
 
                 bool looksLikeDos = archive.Entries.Any(e =>
@@ -2294,11 +2319,11 @@ namespace GreyEmu
                     return ext is ".exe" or ".com" or ".bat" or ".conf";
                 }) || zipPath.Contains("dos", StringComparison.OrdinalIgnoreCase);
 
-                if (looksLikeDos) return (extracted, "MS-DOS");
-                if (archive.Entries.Any(e => !string.IsNullOrEmpty(e.Name))) return (extracted, "Arcade");
+                if (looksLikeDos) return (extracted, "MS-DOS", false);
+                if (archive.Entries.Any(e => !string.IsNullOrEmpty(e.Name))) return (extracted, "Arcade", false);
             }
             catch { }
-            return (extracted, null);
+            return (extracted, null, false);
         }
 
         private void TryAddRom(string filePath, List<string> duplicates, List<RomEntry> newlyAdded, string? forcedPlatform = null)
@@ -2563,8 +2588,8 @@ namespace GreyEmu
             PlayStopBtn.IsEnabled = anyRunning || _filteredRoms.Count > 0;
 
             GameScreen.Visibility = libretroRunning ? Visibility.Visible : Visibility.Collapsed;
-            J2meWin7Frame.Visibility = (j2meRunning || (standaloneRunning && _activeRom?.Platform == "PS2")) ? Visibility.Visible : Visibility.Collapsed;
-            StandaloneBootingPanel.IsHitTestVisible = false; StandaloneBootingPanel.Visibility = (standaloneRunning && _activeRom?.Platform != "PS2") ? Visibility.Visible : Visibility.Collapsed;
+            J2meWin7Frame.Visibility = j2meRunning ? Visibility.Visible : Visibility.Collapsed;
+            StandaloneBootingPanel.IsHitTestVisible = false; StandaloneBootingPanel.Visibility = standaloneRunning ? Visibility.Visible : Visibility.Collapsed;
 
             bool hasAnyCore = _allCoreItems.Any(c => c.IsInstalled);
             bool showSearch = !anyRunning && hasAnyCore && _allRoms.Count > 0;
@@ -2636,15 +2661,7 @@ namespace GreyEmu
                 J2meWin7Frame.Visibility = Visibility.Collapsed;
                 J2meKeypadPanel.Visibility = Visibility.Collapsed;
 
-                if (rom.Platform == "PS2")
-                {
-                    _standaloneHost.SetViewport(J2meWin7ClientSlot);
-                    J2meWin7TitleText.Text = rom.DisplayName;
-                }
-                else
-                {
-                    _standaloneHost.SetViewport(GameViewportGrid);
-                }
+                _standaloneHost.SetViewport(GameViewportGrid);
                 StandaloneBootingTitleText.Text = $"{rom.Platform.ToUpperInvariant()}  •  {rom.CoreName}";
                 StandaloneBootingSubText.Text = $"Booting {rom.DisplayName}...";
                 _standaloneHost.SetAudio(_engine.Volume, _engine.IsMuted);

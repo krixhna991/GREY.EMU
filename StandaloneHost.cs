@@ -64,7 +64,6 @@ namespace GreyEmu
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
-        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
@@ -85,7 +84,6 @@ namespace GreyEmu
         private IntPtr _hwnd = IntPtr.Zero;
         private uint _trackedPid;
         private bool _hidden;
-        private bool _lastTopMost;
         private volatile bool _isActive;
         private int _launchToken;
         private float _volume = 0.85f;
@@ -103,7 +101,7 @@ namespace GreyEmu
             _viewport = viewport;
             _shouldHide = shouldHide;
 
-            _syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            _syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
             _syncTimer.Tick += (_, _) => OnSyncTick();
         }
 
@@ -141,7 +139,7 @@ namespace GreyEmu
                 }
             };
             var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("GreyEmu/1.0");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("GreyEmu/2.0");
             return client;
         }
 
@@ -733,6 +731,7 @@ namespace GreyEmu
                                 name.Contains("windows", StringComparison.OrdinalIgnoreCase) &&
                                 name.Contains("x64", StringComparison.OrdinalIgnoreCase) &&
                                 name.Contains("Qt", StringComparison.OrdinalIgnoreCase) &&
+                                !name.Contains("installer", StringComparison.OrdinalIgnoreCase) &&
                                 !name.Contains("symbols", StringComparison.OrdinalIgnoreCase) &&
                                 !name.Contains("pdb", StringComparison.OrdinalIgnoreCase))
                             {
@@ -970,11 +969,44 @@ namespace GreyEmu
                 {
                     string exeDir = Directory.EnumerateFiles(engineDir, "*.exe", SearchOption.AllDirectories)
                         .Select(Path.GetDirectoryName).FirstOrDefault(d => !string.IsNullOrEmpty(d)) ?? engineDir;
+                    // PCSX2 Qt v2.x requires portable.txt; keep portable.ini as legacy fallback
+                    string portableTxt = Path.Combine(exeDir, "portable.txt");
+                    if (!File.Exists(portableTxt)) File.WriteAllText(portableTxt, string.Empty);
                     string portableIni = Path.Combine(exeDir, "portable.ini");
                     if (!File.Exists(portableIni)) File.WriteAllText(portableIni, string.Empty);
                 }
             }
             catch { }
+        }
+
+        private static string UpsertIniKey(string content, string section, string key, string value)
+        {
+            var lines = content.Replace("\r\n", "\n").Split('\n').ToList();
+            string header = $"[{section}]";
+            int secIdx = lines.FindIndex(l => l.Trim().Equals(header, StringComparison.OrdinalIgnoreCase));
+
+            if (secIdx < 0)
+            {
+                if (lines.Count > 0 && !string.IsNullOrWhiteSpace(lines[^1])) lines.Add(string.Empty);
+                lines.Add(header);
+                lines.Add($"{key} = {value}");
+                return string.Join(Environment.NewLine, lines);
+            }
+
+            for (int i = secIdx + 1; i < lines.Count; i++)
+            {
+                string trimmed = lines[i].Trim();
+                if (trimmed.StartsWith('[') && trimmed.EndsWith(']')) break;
+                int eq = trimmed.IndexOf('=');
+                if (eq > 0 && trimmed[..eq].Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
+                {
+                    lines[i] = $"{key} = {value}";
+                    return string.Join(Environment.NewLine, lines);
+                }
+            }
+
+            lines.Insert(secIdx + 1, $"{key} = {value}");
+            return string.Join(Environment.NewLine, lines);
         }
 
         // ================= UNIFIED LAUNCHER =================
@@ -1068,6 +1100,9 @@ namespace GreyEmu
                             return false;
                         }
 
+                        // PCSX2 Qt v2.x uses portable.txt to keep all config/BIOS/saves local
+                        string portableTxt = Path.Combine(workDir, "portable.txt");
+                        if (!File.Exists(portableTxt)) File.WriteAllText(portableTxt, string.Empty);
                         string portableIni = Path.Combine(workDir, "portable.ini");
                         if (!File.Exists(portableIni)) File.WriteAllText(portableIni, string.Empty);
 
@@ -1082,32 +1117,59 @@ namespace GreyEmu
                         string inisDir = Path.Combine(workDir, "inis");
                         Directory.CreateDirectory(inisDir);
                         string pcsx2Ini = Path.Combine(inisDir, "PCSX2.ini");
-                        string iniContent = File.Exists(pcsx2Ini) ? File.ReadAllText(pcsx2Ini) : "[UI]\n";
-                        if (!iniContent.Contains("[UI]")) iniContent = "[UI]\n" + iniContent;
+                        string iniContent = File.Exists(pcsx2Ini) ? File.ReadAllText(pcsx2Ini) : string.Empty;
 
-                        foreach (var kv in new[] {
-                            ("SetupWizardIncomplete", "false"),
-                            ("ConfirmShutdown", "false"),
-                            ("StartPaused", "false"),
-                            ("StartFullscreen", "false"),
-                            ("ShowStatusBar", "false"),
-                            ("RenderToSeparateWindow", "true"),
-                            ("HideMainWindowWhenRunning", "true")
-                        })
+                        iniContent = UpsertIniKey(iniContent, "UI", "SetupWizardIncomplete", "false");
+                        iniContent = UpsertIniKey(iniContent, "UI", "ConfirmShutdown", "false");
+                        iniContent = UpsertIniKey(iniContent, "UI", "StartPaused", "false");
+                        iniContent = UpsertIniKey(iniContent, "UI", "StartFullscreen", "false");
+                        iniContent = UpsertIniKey(iniContent, "UI", "ShowStatusBar", "false");
+                        iniContent = UpsertIniKey(iniContent, "UI", "RenderToSeparateWindow", "true");
+                        iniContent = UpsertIniKey(iniContent, "UI", "HideMainWindowWhenRunning", "true");
+                        iniContent = UpsertIniKey(iniContent, "UI", "EnableDiscordPresence", "false");
+
+                        iniContent = UpsertIniKey(iniContent, "AutoUpdater", "CheckAtStartup", "false");
+                        iniContent = UpsertIniKey(iniContent, "Folders", "Bios", "bios");
+
+                        string gsRenderer = gpuRenderer switch
                         {
-                            string pattern = $@"(?m)^{kv.Item1}\s*=.*$";
-                            string line = $"{kv.Item1} = {kv.Item2}";
-                            iniContent = Regex.IsMatch(iniContent, pattern)
-                                ? Regex.Replace(iniContent, pattern, line)
-                                : iniContent.Replace("[UI]", "[UI]\n" + line);
+                            "Vulkan" => "14",
+                            "D3D12" => "19",
+                            _ => "-1"
+                        };
+                        iniContent = UpsertIniKey(iniContent, "EmuCore/GS", "Renderer", gsRenderer);
+
+                        if (!iniContent.Contains("[Pad1]", StringComparison.OrdinalIgnoreCase))
+                        {
+                            iniContent += Environment.NewLine +
+                                "[InputSources]" + Environment.NewLine +
+                                "Keyboard = true" + Environment.NewLine +
+                                "Mouse = true" + Environment.NewLine +
+                                "SDL = true" + Environment.NewLine +
+                                "XInput = true" + Environment.NewLine + Environment.NewLine +
+                                "[Pad1]" + Environment.NewLine +
+                                "Type = DualShock2" + Environment.NewLine +
+                                "Up = Keyboard/Up" + Environment.NewLine +
+                                "Down = Keyboard/Down" + Environment.NewLine +
+                                "Left = Keyboard/Left" + Environment.NewLine +
+                                "Right = Keyboard/Right" + Environment.NewLine +
+                                "LUp = Keyboard/W" + Environment.NewLine +
+                                "LDown = Keyboard/S" + Environment.NewLine +
+                                "LLeft = Keyboard/A" + Environment.NewLine +
+                                "LRight = Keyboard/D" + Environment.NewLine +
+                                "Cross = Keyboard/Z" + Environment.NewLine +
+                                "Circle = Keyboard/X" + Environment.NewLine +
+                                "Square = Keyboard/C" + Environment.NewLine +
+                                "Triangle = Keyboard/V" + Environment.NewLine +
+                                "Start = Keyboard/Return" + Environment.NewLine +
+                                "Select = Keyboard/Backspace" + Environment.NewLine +
+                                "L1 = Keyboard/Q" + Environment.NewLine +
+                                "R1 = Keyboard/E" + Environment.NewLine +
+                                "L2 = Keyboard/1" + Environment.NewLine +
+                                "R2 = Keyboard/3" + Environment.NewLine;
                         }
 
-                        if (!iniContent.Contains("[Pad1]"))
-                        {
-                            iniContent += "\n[InputSources]\nKeyboard = true\nMouse = true\nSDL = true\nXInput = true\n\n[Pad1]\nType = DualShock2\nUp = Keyboard/Up\nDown = Keyboard/Down\nLeft = Keyboard/Left\nRight = Keyboard/Right\nLUp = Keyboard/W\nLDown = Keyboard/S\nLLeft = Keyboard/A\nLRight = Keyboard/D\nCross = Keyboard/Z\nCircle = Keyboard/X\nSquare = Keyboard/C\nTriangle = Keyboard/V\nStart = Keyboard/Return\nSelect = Keyboard/Backspace\nL1 = Keyboard/Q\nR1 = Keyboard/E\nL2 = Keyboard/1\nR2 = Keyboard/3\n";
-                        }
-
-                        File.WriteAllText(pcsx2Ini, iniContent);
+                        File.WriteAllText(pcsx2Ini, iniContent, new UTF8Encoding(false));
 
                         psi.ArgumentList.Add("-batch");
                         psi.ArgumentList.Add("-fastboot");
@@ -1201,7 +1263,6 @@ namespace GreyEmu
             _process = proc;
             ActiveCoreId = coreId;
             _isActive = true;
-            _lastTopMost = false;
             _ = DockWindowAsync(proc, token, titleHint, existingWindows);
             return true;
         }
@@ -1229,7 +1290,7 @@ namespace GreyEmu
                 if (!IsWindowVisible(hWnd)) return true;
                 if (!GetWindowRect(hWnd, out RECT r)) return true;
                 int w = r.Right - r.Left, h = r.Bottom - r.Top;
-                if (w < 120 || h < 90) return true;
+                if (w < 160 || h < 120) return true;
 
                 GetWindowThreadProcessId(hWnd, out uint pid);
                 if (pid == (uint)launchedPid)
@@ -1255,10 +1316,9 @@ namespace GreyEmu
         private void ApplySeamlessStyle(IntPtr hwnd)
         {
             IntPtr ownerHwnd = new WindowInteropHelper(_owner).Handle;
-            bool isPs2 = ActiveCoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase);
 
             ShowWindowAsync(hwnd, SW_HIDE);
-            if (!isPs2 && GetMenu(hwnd) != IntPtr.Zero)
+            if (GetMenu(hwnd) != IntPtr.Zero)
             {
                 SetMenu(hwnd, IntPtr.Zero);
                 DrawMenuBar(hwnd);
@@ -1274,7 +1334,7 @@ namespace GreyEmu
             exStyle |= WS_EX_TOOLWINDOW;
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
 
-            if (ownerHwnd != IntPtr.Zero && !isPs2)
+            if (ownerHwnd != IntPtr.Zero)
                 SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, ownerHwnd);
 
             try { int noRound = 1; DwmSetWindowAttribute(hwnd, 33, ref noRound, sizeof(int)); } catch { }
@@ -1312,12 +1372,19 @@ namespace GreyEmu
 
             if (!TryComputeViewportRect(out int x, out int y, out int w, out int h)) return;
 
-            bool isPs2 = ActiveCoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase);
-
-            if (!isPs2 && GetMenu(_hwnd) != IntPtr.Zero)
+            if (GetMenu(_hwnd) != IntPtr.Zero)
             {
                 SetMenu(_hwnd, IntPtr.Zero);
                 DrawMenuBar(_hwnd);
+                forceFrameChanged = true;
+            }
+
+            long style = GetWindowLongPtrW(_hwnd, GWL_STYLE).ToInt64();
+            if ((style & (WS_CAPTION | WS_THICKFRAME | WS_BORDER)) != 0)
+            {
+                style &= ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_BORDER | WS_DLGFRAME);
+                style |= WS_POPUP;
+                SetWindowLongPtrW(_hwnd, GWL_STYLE, new IntPtr(style));
                 forceFrameChanged = true;
             }
 
@@ -1325,23 +1392,8 @@ namespace GreyEmu
             if (!forceFrameChanged && GetWindowRect(_hwnd, out RECT r))
                 differs = Math.Abs(r.Left - x) > 1 || Math.Abs(r.Top - y) > 1 || Math.Abs((r.Right - r.Left) - w) > 1 || Math.Abs((r.Bottom - r.Top) - h) > 1;
 
-            if (isPs2)
-            {
-                IntPtr fg = GetForegroundWindow();
-                IntPtr ownerHwnd = new WindowInteropHelper(_owner).Handle;
-                bool wantTopMost = (fg == ownerHwnd || fg == _hwnd);
-
-                if (differs || forceFrameChanged || wantTopMost != _lastTopMost)
-                {
-                    _lastTopMost = wantTopMost;
-                    IntPtr zOrder = wantTopMost ? new IntPtr(-1) : new IntPtr(-2);
-                    SetWindowPos(_hwnd, zOrder, x, y, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
-                }
-            }
-            else if (differs || forceFrameChanged)
-            {
+            if (differs || forceFrameChanged)
                 SetWindowPos(_hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
-            }
 
             if (_hidden)
             {
@@ -1355,34 +1407,26 @@ namespace GreyEmu
         {
             if (!_isActive) { _syncTimer.Stop(); return; }
 
-            if (!_hidden && _process != null && !_process.HasExited && ActiveCoreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase) && (_hwnd == IntPtr.Zero || !IsWindow(_hwnd) || !IsWindowVisible(_hwnd)))
+            bool procRunning = false;
+            try { procRunning = _process != null && !_process.HasExited; } catch { procRunning = false; }
+
+            // Re-dock if engine (e.g. PCSX2 Qt) swaps from an initial window to its separate render window
+            if (!_hidden && procRunning && (_hwnd == IntPtr.Zero || !IsWindow(_hwnd) || !IsWindowVisible(_hwnd)))
             {
-                IntPtr activeWin = FindGameWindow(_process.Id, "PCSX2", new HashSet<IntPtr>());
+                IntPtr activeWin = FindGameWindow(_process!.Id, ActiveCoreId, new HashSet<IntPtr>());
                 if (activeWin != IntPtr.Zero && activeWin != _hwnd && IsWindow(activeWin))
                 {
                     _hwnd = activeWin;
                     GetWindowThreadProcessId(activeWin, out _trackedPid);
                     ApplySeamlessStyle(activeWin);
-                    SyncBounds(forceFrameChanged: true, activate: false);
+                    SyncBounds(forceFrameChanged: true, activate: true);
                     return;
                 }
             }
 
             if (_hwnd == IntPtr.Zero || !IsWindow(_hwnd))
             {
-                if (_process != null && !_process.HasExited)
-                {
-                    IntPtr newHwnd = FindGameWindow(_process.Id, ActiveCoreId, new HashSet<IntPtr>());
-                    if (newHwnd != IntPtr.Zero && IsWindow(newHwnd))
-                    {
-                        _hwnd = newHwnd;
-                        GetWindowThreadProcessId(newHwnd, out _trackedPid);
-                        ApplySeamlessStyle(newHwnd);
-                        SyncBounds(forceFrameChanged: true, activate: true);
-                        return;
-                    }
-                    return;
-                }
+                if (procRunning) return;
 
                 _syncTimer.Stop();
                 _hwnd = IntPtr.Zero;
@@ -1516,7 +1560,6 @@ namespace GreyEmu
             _hwnd = IntPtr.Zero;
             _trackedPid = 0;
             _hidden = false;
-            _lastTopMost = false;
 
             if (hwnd != IntPtr.Zero && IsWindow(hwnd))
             {
