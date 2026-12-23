@@ -2843,6 +2843,45 @@ namespace GreyEmu
 
         private void CloseSettings_Click(object sender, RoutedEventArgs e) => CloseSettingsOverlay();
 
+        private async void CheckUpdatesBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (CheckUpdatesBtn == null || !CheckUpdatesBtn.IsEnabled) return;
+
+            CheckUpdatesBtn.IsEnabled = false;
+            SettingsUpdateBadge.Text = "Checking...";
+            SettingsUpdateBadge.Foreground = SystemCatalog.CreateBrush("#FFD452");
+
+            try
+            {
+                var result = await UpdateChecker.CheckForUpdatesAsync();
+                switch (result.Status)
+                {
+                    case UpdateStatus.UpdateAvailable:
+                        SettingsUpdateBadge.Text = $"{result.LatestTag} Available!";
+                        SettingsUpdateBadge.Foreground = SystemCatalog.CreateBrush("#FF5449");
+                        ShowToast($"Update {result.LatestTag} is available!");
+                        UpdateChecker.PromptAndOpenUpdate(result);
+                        break;
+
+                    case UpdateStatus.UpToDate:
+                        SettingsUpdateBadge.Text = $"v{UpdateChecker.CurrentVersion} • Up to Date ✓";
+                        SettingsUpdateBadge.Foreground = SystemCatalog.CreateBrush("#30D158");
+                        ShowToast($"GREY.EMU v{UpdateChecker.CurrentVersion} is up to date ✓");
+                        break;
+
+                    default:
+                        SettingsUpdateBadge.Text = $"v{UpdateChecker.CurrentVersion} • Retry ›";
+                        SettingsUpdateBadge.Foreground = SystemCatalog.CreateBrush("#FF5449");
+                        ShowToast($"Update check failed: {result.ErrorMessage}", isWarning: true);
+                        break;
+                }
+            }
+            finally
+            {
+                CheckUpdatesBtn.IsEnabled = true;
+            }
+        }
+
         private void CloseSettingsOverlay()
         {
             SettingsOverlay.Visibility = Visibility.Collapsed;
