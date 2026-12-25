@@ -34,7 +34,6 @@ namespace GreyEmu
 
         private const string BrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
         private const string SevenZipStandaloneUrl = "https://www.7-zip.org/a/7zr.exe";
-        private const double AndroidQtHeaderDip = 28.0;
 
         private static readonly HttpClient _fastDlHttp = CreateFastDownloadClient();
 
@@ -44,9 +43,12 @@ namespace GreyEmu
         private const long WS_DLGFRAME = 0x00400000L, WS_POPUP = 0x80000000L;
         private const long WS_EX_APPWINDOW = 0x00040000L, WS_EX_TOOLWINDOW = 0x00000080L, WS_EX_WINDOWEDGE = 0x00000100L;
         private const long WS_EX_CLIENTEDGE = 0x00000200L, WS_EX_DLGMODALFRAME = 0x00000001L, WS_EX_STATICEDGE = 0x00020000L;
-        private const uint SWP_NOSIZE = 0x0001, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020, SWP_ASYNCWINDOWPOS = 0x4000;
+        private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020, SWP_SHOWWINDOW = 0x0040, SWP_ASYNCWINDOWPOS = 0x4000;
         private const int SW_HIDE = 0, SW_SHOW = 5, SW_SHOWNA = 8;
         private const int SRCCOPY = 0x00CC0020;
+
+        private static readonly IntPtr HWND_TOP = IntPtr.Zero;
+        private static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT { public int Left, Top, Right, Bottom; }
@@ -62,12 +64,12 @@ namespace GreyEmu
         [DllImport("user32.dll")] private static extern IntPtr GetMenu(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool SetMenu(IntPtr hWnd, IntPtr hMenu);
         [DllImport("user32.dll")] private static extern bool DrawMenuBar(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
-        [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
@@ -94,7 +96,6 @@ namespace GreyEmu
         private string _activeRuntimeRoot = string.Empty;
         private string? _activeAndroidPkg;
         private CancellationTokenSource? _androidCts;
-        private int _lastCropW, _lastCropH, _lastCropTop;
         private int _launchToken;
         private float _volume = 0.85f;
         private bool _muted;
@@ -1368,17 +1369,30 @@ namespace GreyEmu
             return found;
         }
 
-        private static void ParkWindowOffscreen(IntPtr hwnd)
+        private static void ParkWindowBehindOwner(IntPtr hwnd, int x, int y, int w, int h, ref bool positionedOnce)
         {
             if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+
             long ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE).ToInt64();
             if ((ex & WS_EX_TOOLWINDOW) == 0 || (ex & WS_EX_APPWINDOW) != 0)
             {
                 ex = (ex & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new IntPtr(ex));
             }
-            if (GetWindowRect(hwnd, out RECT pr) && pr.Left > -10000)
-                SetWindowPos(hwnd, IntPtr.Zero, -20000, -20000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+
+            if (GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != IntPtr.Zero)
+                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, IntPtr.Zero);
+
+            if (!positionedOnce && w > 120 && h > 120)
+            {
+                // Keep on the real monitor directly behind GREY.EMU so AMD OpenGL never suspends
+                SetWindowPos(hwnd, HWND_BOTTOM, x, y, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                positionedOnce = true;
+            }
+            else
+            {
+                SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
         }
 
         private static void HideAllWindowsOfPid(uint pid, IntPtr exceptHwnd)
@@ -1394,6 +1408,24 @@ namespace GreyEmu
             }, IntPtr.Zero);
         }
 
+        private void ApplyAndroidDockStyle(IntPtr hwnd)
+        {
+            IntPtr ownerHwnd = new WindowInteropHelper(_owner).Handle;
+
+            long exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE).ToInt64();
+            exStyle &= ~(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME | WS_EX_STATICEDGE);
+            exStyle |= WS_EX_TOOLWINDOW;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
+
+            if (ownerHwnd != IntPtr.Zero)
+                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, ownerHwnd);
+
+            // Clear any window region so AMD Radeon OpenGL swapchain stays intact
+            SetWindowRgn(hwnd, IntPtr.Zero, true);
+            try { int noRound = 1; DwmSetWindowAttribute(hwnd, 33, ref noRound, sizeof(int)); } catch { }
+            _hidden = false;
+        }
+
         private async Task DockAndroidGameAsync(
             ProcessStartInfo psi, int token, string runtimeRootDir, string apkPath, bool useQuickBoot, HashSet<IntPtr> existingWindows, CancellationToken ct)
         {
@@ -1402,6 +1434,15 @@ namespace GreyEmu
             try
             {
                 Notify(useQuickBoot ? "Quick-booting Android..." : "Booting Android engine (first run)...");
+
+                int parkX = 120, parkY = 120, parkW = 360, parkH = 640;
+                await _owner.Dispatcher.InvokeAsync(() =>
+                {
+                    if (TryComputeAndroidRect(out int ax, out int ay, out int aw, out int ah))
+                    {
+                        parkX = ax; parkY = ay; parkW = aw; parkH = ah;
+                    }
+                });
 
                 await AndroidHost.EnsureAdbServerRunningAsync(runtimeRootDir, ct);
                 if (token != _launchToken || ct.IsCancellationRequested) return;
@@ -1418,6 +1459,7 @@ namespace GreyEmu
 
                 var hideWatcher = Task.Run(async () =>
                 {
+                    bool positionedOnce = false;
                     while (_androidBooting && token == _launchToken && !ct.IsCancellationRequested)
                     {
                         IntPtr mainWin = FindAndroidMainWindow(existingWindows, out uint pid);
@@ -1425,10 +1467,10 @@ namespace GreyEmu
                         {
                             _hwnd = mainWin;
                             if (pid != 0) _trackedPid = pid;
-                            ParkWindowOffscreen(mainWin);
+                            ParkWindowBehindOwner(mainWin, parkX, parkY, parkW, parkH, ref positionedOnce);
                             HideAllWindowsOfPid(pid, mainWin);
                         }
-                        try { await Task.Delay(80, ct); } catch { break; }
+                        try { await Task.Delay(120, ct); } catch { break; }
                     }
                 }, ct);
 
@@ -1469,7 +1511,7 @@ namespace GreyEmu
 
                 _activeAndroidPkg = pkgName;
 
-                await Task.Delay(1300, ct);
+                await Task.Delay(1500, ct);
                 if (token != _launchToken || ct.IsCancellationRequested) return;
 
                 var winSw = Stopwatch.StartNew();
@@ -1493,13 +1535,13 @@ namespace GreyEmu
                 {
                     if (token != _launchToken || _hwnd == IntPtr.Zero || !IsWindow(_hwnd)) return;
                     HideAllWindowsOfPid(_trackedPid, _hwnd);
-                    ApplySeamlessStyle(_hwnd);
+                    ApplyAndroidDockStyle(_hwnd);
                     SyncBounds(forceFrameChanged: true, activate: true);
                     _syncTimer.Start();
                     if (_trackedPid != 0) ProcessAudioHelper.SetProcessVolume(_trackedPid, _volume, _muted);
                 });
 
-                await Task.Delay(700, ct);
+                await Task.Delay(800, ct);
                 if (token == _launchToken && _hwnd != IntPtr.Zero && IsWindow(_hwnd))
                 {
                     await _owner.Dispatcher.InvokeAsync(() =>
@@ -1637,6 +1679,27 @@ namespace GreyEmu
             catch { return false; }
         }
 
+        private bool TryComputeAndroidRect(out int x, out int y, out int w, out int h)
+        {
+            x = y = w = h = 0;
+            if (!TryComputeViewportRect(out int vx, out int vy, out int vw, out int vh))
+                return false;
+
+            const double aspect = 720.0 / 1280.0;
+            int fitH = vh;
+            int fitW = (int)Math.Round(fitH * aspect);
+            if (fitW > vw)
+            {
+                fitW = vw;
+                fitH = Math.Max(120, (int)Math.Round(fitW / aspect));
+            }
+            x = vx + (vw - fitW) / 2;
+            y = vy + (vh - fitH) / 2;
+            w = fitW;
+            h = fitH;
+            return true;
+        }
+
         public void SyncBounds(bool forceFrameChanged = false, bool activate = false)
         {
             if (_androidBooting || _hwnd == IntPtr.Zero || !IsWindow(_hwnd)) return;
@@ -1646,34 +1709,49 @@ namespace GreyEmu
 
             if (_owner.WindowState == WindowState.Minimized || !_owner.IsVisible || _shouldHide())
             {
-                if (!_hidden) { ShowWindowAsync(_hwnd, SW_HIDE); _hidden = true; }
+                if (!_hidden) { ShowWindow(_hwnd, SW_HIDE); _hidden = true; }
                 return;
             }
 
-            if (!TryComputeViewportRect(out int x, out int y, out int w, out int h)) return;
-
-            int cropTop = 0;
+            int x, y, w, h;
             if (isAndroid)
             {
-                // Fit exact 9:16 portrait screen centered inside the viewport (eliminates grey Qt side-band & flicker)
-                const double aspect = 720.0 / 1280.0;
-                int fitH = h;
-                int fitW = (int)Math.Round(fitH * aspect);
-                if (fitW > w)
-                {
-                    fitW = w;
-                    fitH = Math.Max(120, (int)Math.Round(fitW / aspect));
-                }
-                x += (w - fitW) / 2;
-                y += (h - fitH) / 2;
-                w = fitW;
-                h = fitH;
+                if (!TryComputeAndroidRect(out x, out y, out w, out h)) return;
 
-                double dpiY = VisualTreeHelper.GetDpi(_owner).DpiScaleY;
-                cropTop = Math.Max(26, (int)Math.Round(AndroidQtHeaderDip * dpiY));
-                y -= cropTop;
-                h += cropTop;
+                IntPtr ownerHwnd = new WindowInteropHelper(_owner).Handle;
+                bool ownerReset = ownerHwnd != IntPtr.Zero && GetWindowLongPtrW(_hwnd, GWLP_HWNDPARENT) != ownerHwnd;
+                if (ownerReset)
+                    SetWindowLongPtrW(_hwnd, GWLP_HWNDPARENT, ownerHwnd);
+
+                bool differs = true;
+                if (!forceFrameChanged && GetWindowRect(_hwnd, out RECT ar))
+                    differs = Math.Abs(ar.Left - x) > 6 || Math.Abs(ar.Top - y) > 6 ||
+                              Math.Abs((ar.Right - ar.Left) - w) > 6 || Math.Abs((ar.Bottom - ar.Top) - h) > 6;
+
+                if (activate || ownerReset)
+                {
+                    SetWindowPos(_hwnd, HWND_TOP, x, y, w, h,
+                        SWP_SHOWWINDOW | (activate ? 0u : SWP_NOACTIVATE) | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
+                    ShowWindow(_hwnd, activate ? SW_SHOW : SW_SHOWNA);
+                    _hidden = false;
+                    if (activate) SetForegroundWindow(_hwnd);
+                }
+                else if (differs || forceFrameChanged)
+                {
+                    SetWindowPos(_hwnd, IntPtr.Zero, x, y, w, h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
+                }
+
+                if (_hidden || !IsWindowVisible(_hwnd))
+                {
+                    ShowWindow(_hwnd, SW_SHOWNA);
+                    SetWindowPos(_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    _hidden = false;
+                }
+                return;
             }
+
+            if (!TryComputeViewportRect(out x, out y, out w, out h)) return;
 
             if (GetMenu(_hwnd) != IntPtr.Zero)
             {
@@ -1691,29 +1769,12 @@ namespace GreyEmu
                 forceFrameChanged = true;
             }
 
-            int tol = isAndroid ? 6 : 1;
-            bool differs = true;
+            bool nonAndroidDiffers = true;
             if (!forceFrameChanged && GetWindowRect(_hwnd, out RECT r))
-                differs = Math.Abs(r.Left - x) > tol || Math.Abs(r.Top - y) > tol || Math.Abs((r.Right - r.Left) - w) > tol || Math.Abs((r.Bottom - r.Top) - h) > tol;
+                nonAndroidDiffers = Math.Abs(r.Left - x) > 1 || Math.Abs(r.Top - y) > 1 || Math.Abs((r.Right - r.Left) - w) > 1 || Math.Abs((r.Bottom - r.Top) - h) > 1;
 
-            if (differs || forceFrameChanged)
+            if (nonAndroidDiffers || forceFrameChanged)
                 SetWindowPos(_hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
-
-            if (isAndroid && (Math.Abs(w - _lastCropW) > tol || Math.Abs(h - _lastCropH) > tol || cropTop != _lastCropTop || forceFrameChanged))
-            {
-                IntPtr rgn = CreateRectRgn(0, cropTop, w, h);
-                if (rgn != IntPtr.Zero)
-                {
-                    if (SetWindowRgn(_hwnd, rgn, true) == 0)
-                        DeleteObject(rgn);
-                    else
-                    {
-                        _lastCropW = w;
-                        _lastCropH = h;
-                        _lastCropTop = cropTop;
-                    }
-                }
-            }
 
             if (_hidden)
             {
@@ -1837,11 +1898,7 @@ namespace GreyEmu
             if (!GetWindowRect(_hwnd, out RECT r))
             { error = "Could not read game window bounds."; return false; }
 
-            int top = r.Top;
-            if (ActiveCoreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase))
-                top += _lastCropTop;
-
-            int w = r.Right - r.Left, h = r.Bottom - top;
+            int w = r.Right - r.Left, h = r.Bottom - r.Top;
             if (w <= 0 || h <= 0) { error = "Invalid game window size."; return false; }
 
             IntPtr screenDc = IntPtr.Zero, memDc = IntPtr.Zero, hBmp = IntPtr.Zero, oldObj = IntPtr.Zero;
@@ -1851,7 +1908,7 @@ namespace GreyEmu
                 memDc = CreateCompatibleDC(screenDc);
                 hBmp = CreateCompatibleBitmap(screenDc, w, h);
                 oldObj = SelectObject(memDc, hBmp);
-                BitBlt(memDc, 0, 0, w, h, screenDc, r.Left, top, SRCCOPY);
+                BitBlt(memDc, 0, 0, w, h, screenDc, r.Left, r.Top, SRCCOPY);
 
                 var src = Imaging.CreateBitmapSourceFromHBitmap(hBmp, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
                 string? dir = Path.GetDirectoryName(filePath);
@@ -1897,11 +1954,10 @@ namespace GreyEmu
             _hwnd = IntPtr.Zero;
             _trackedPid = 0;
             _hidden = false;
-            _lastCropW = _lastCropH = _lastCropTop = 0;
 
             if (hwnd != IntPtr.Zero && IsWindow(hwnd))
             {
-                ShowWindowAsync(hwnd, SW_HIDE);
+                ShowWindow(hwnd, SW_HIDE);
                 GetWindowThreadProcessId(hwnd, out uint winPid);
                 if (winPid != 0) pidToKill = winPid;
             }
