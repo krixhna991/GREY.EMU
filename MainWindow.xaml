@@ -1687,7 +1687,7 @@
                                     <Button Click="CheckUpdatesBtn_Click" Height="34" HorizontalContentAlignment="Stretch" Margin="0,0,0,10" Padding="14,0" Style="{StaticResource Tactile3DBtn}" x:Name="CheckUpdatesBtn">
                                         <Grid>
                                             <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#F5F5F7" HorizontalAlignment="Left" Text="Check for Updates" VerticalAlignment="Center"/>
-                                            <TextBlock FontSize="11" FontWeight="Bold" Foreground="#30D158" HorizontalAlignment="Right" Text="v2.0.0 • Check ›" VerticalAlignment="Center" x:Name="SettingsUpdateBadge"/>
+                                            <TextBlock FontSize="11" FontWeight="Bold" Foreground="#30D158" HorizontalAlignment="Right" Text="v2.1.0 • Check ›" VerticalAlignment="Center" x:Name="SettingsUpdateBadge"/>
                                         </Grid>
                                     </Button>
 
@@ -1723,7 +1723,7 @@
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <TextBlock FontSize="16" FontWeight="ExtraBold" Foreground="#F5F5F7" Text="GREY.EMU"/>
                                                 <Border Background="#1830D158" BorderBrush="#4830D158" BorderThickness="1" CornerRadius="6" Margin="9,0,0,0" Padding="7,2" VerticalAlignment="Center">
-                                                    <TextBlock FontSize="9.5" FontWeight="ExtraBold" Foreground="#30D158" Text="v2.0.0 RELEASE GUIDE"/>
+                                                    <TextBlock FontSize="9.5" FontWeight="ExtraBold" Foreground="#30D158" Text="v2.1.0 RELEASE GUIDE"/>
                                                 </Border>
                                             </StackPanel>
                                             <TextBlock FontSize="11" Foreground="#8E8E98" Margin="0,3,0,0" Text="42 Consoles &amp; Handhelds  •  34 Engines  •  Supported Game Files, Screenshots &amp; Shortcuts"/>
@@ -1740,7 +1740,7 @@
                                                 <!-- Section 1: Features, Screenshots, Controls & BIOS Overview -->
                                                 <Border Background="#13131A" BorderBrush="#2D4A3E" BorderThickness="1" CornerRadius="10" Margin="0,0,0,14" Padding="12,10">
   <StackPanel>
-    <TextBlock FontSize="11.5" FontWeight="ExtraBold" Foreground="#30D158" Margin="0,0,0,4" Text="NEW IN v2.0.0 — ANDROID, PERFORMANCE &amp; LAUNCH"/>
+    <TextBlock FontSize="11.5" FontWeight="ExtraBold" Foreground="#30D158" Margin="0,0,0,4" Text="NEW IN v2.1.0 — ANDROID, PERFORMANCE &amp; LAUNCH"/>
     <TextBlock FontSize="11" Foreground="#D1D1DA" LineHeight="17" TextWrapping="Wrap">
       <Run FontWeight="Bold" Foreground="#64D2FF" Text="• Android Internet: "/>
       <Run Text="Default OFF • No Ads, live toggle.  "/>

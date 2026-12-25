@@ -511,7 +511,7 @@ namespace GreyEmu
             }
 
             byte[] buffer = new byte[65536];
-            const int maxResumes = 20;
+            const int maxResumes = 3;
 
             for (int attempt = 0; attempt < maxResumes; attempt++)
             {

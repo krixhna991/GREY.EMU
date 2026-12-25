@@ -24,7 +24,7 @@ namespace GreyEmu
 
     public static class UpdateChecker
     {
-        public const string CurrentVersion = "2.0.0";
+        public const string CurrentVersion = "2.1.0";
         private const string LatestReleaseApi = "https://api.github.com/repos/krixhna991/GREY.EMU/releases/latest";
         private const string FallbackReleaseUrl = "https://github.com/krixhna991/GREY.EMU/releases/latest";
 
