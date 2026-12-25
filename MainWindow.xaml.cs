@@ -809,10 +809,10 @@ namespace GreyEmu
             _allKeyRows.Add(new KeyBindingRow { ActionId = "Start", Category = "Console", Label = "Start / Run", CoresHint = "All Consoles • PS1/PS2 Start • Arcade Start • PCE Run" });
             _allKeyRows.Add(new KeyBindingRow { ActionId = "Select", Category = "Console", Label = "Select / Coin", CoresHint = "NES, SNES, GBA, GB/GBC, NDS, PS1/PS2 Select • Arcade Insert Coin" });
 
-            _allKeyRows.Add(new KeyBindingRow { ActionId = "L2", Category = "PS1/PS2", Label = "L2 Trigger", CoresHint = "PlayStation 1 & PlayStation 2" });
-            _allKeyRows.Add(new KeyBindingRow { ActionId = "R2", Category = "PS1/PS2", Label = "R2 Trigger", CoresHint = "PlayStation 1 & PlayStation 2" });
-            _allKeyRows.Add(new KeyBindingRow { ActionId = "L3", Category = "PS1/PS2", Label = "L3 (Left Stick Click)", CoresHint = "PlayStation 1 DualShock & PlayStation 2" });
-            _allKeyRows.Add(new KeyBindingRow { ActionId = "R3", Category = "PS1/PS2", Label = "R3 (Right Stick Click)", CoresHint = "PlayStation 1 DualShock & PlayStation 2" });
+            _allKeyRows.Add(new KeyBindingRow { ActionId = "L2", Category = "PS1/PS2", Label = "L2 Trigger", CoresHint = "PlayStation 1 & PlayStation 2 (Coming Soon)" });
+            _allKeyRows.Add(new KeyBindingRow { ActionId = "R2", Category = "PS1/PS2", Label = "R2 Trigger", CoresHint = "PlayStation 1 & PlayStation 2 (Coming Soon)" });
+            _allKeyRows.Add(new KeyBindingRow { ActionId = "L3", Category = "PS1/PS2", Label = "L3 (Left Stick Click)", CoresHint = "PlayStation 1 DualShock & PlayStation 2 (Coming Soon)" });
+            _allKeyRows.Add(new KeyBindingRow { ActionId = "R3", Category = "PS1/PS2", Label = "R3 (Right Stick Click)", CoresHint = "PlayStation 1 DualShock & PlayStation 2 (Coming Soon)" });
             _allKeyRows.Add(new KeyBindingRow { ActionId = "RStickUp", Category = "PS1/PS2", Label = "Right Analog Up", CoresHint = "PS1 DualShock & PS2 Camera / Aim Up" });
             _allKeyRows.Add(new KeyBindingRow { ActionId = "RStickDown", Category = "PS1/PS2", Label = "Right Analog Down", CoresHint = "PS1 DualShock & PS2 Camera / Aim Down" });
             _allKeyRows.Add(new KeyBindingRow { ActionId = "RStickLeft", Category = "PS1/PS2", Label = "Right Analog Left", CoresHint = "PS1 DualShock & PS2 Camera / Aim Left" });
@@ -2013,7 +2013,7 @@ namespace GreyEmu
                 {
                     string key = rom.Platform == "PS2" ? "ps2" : (rom.Platform == "Xbox" ? "xbox" : "symbian");
                     bool ready = SystemCatalog.IsBiosReady(key, _systemDir);
-                    StandalonePrepSysTitleText.Text = rom.Platform == "PS2" ? "PLAYSTATION 2 BIOS" : (rom.Platform == "Xbox" ? "XBOX BIOS & HDD FILES" : "SYMBIAN / N-GAGE FIRMWARE");
+                    StandalonePrepSysTitleText.Text = rom.Platform == "PS2" ? "PlayStation 2 (Coming Soon) BIOS" : (rom.Platform == "Xbox" ? "XBOX BIOS & HDD FILES" : "SYMBIAN / N-GAGE FIRMWARE");
                     StandalonePrepSysStatusText.Text = rom.Platform == "PS2"
                         ? (ready ? "PS2 BIOS Ready ✓" : "Import PS2 BIOS (.bin / .rom0)")
                         : (rom.Platform == "Xbox" ? SystemCatalog.GetXboxMissingSummary(_xemuSystemDir) : (ready ? "Firmware Ready ✓" : "Import ROM / RPKG or setup in EKA2L1"));

@@ -123,9 +123,11 @@ namespace GreyEmu
             catch { return null; }
         }
 
-        public static async Task<(bool Ok, string? ExePath, string Error)> EnsureScrcpyInstalledAsync(
+        // ANDROID_COMING_SOON_GUARD
+public static async Task<(bool Ok, string? ExePath, string Error)> EnsureScrcpyInstalledAsync(
             HttpClient http, string runtimeRootDir, Action<string>? onStatus, CancellationToken ct)
         {
+            onStatus?.Invoke("Android: Coming Soon"); return (false, null, "Android: Coming Soon");
             string? existing = FindScrcpyExe(runtimeRootDir);
             if (!string.IsNullOrEmpty(existing))
                 return (true, existing, string.Empty);
@@ -484,9 +486,11 @@ namespace GreyEmu
             }
         }
 
-        public static async Task<(bool Ok, string Status)> InstallRuntimeAsync(
+        // ANDROID_COMING_SOON_GUARD
+public static async Task<(bool Ok, string Status)> InstallRuntimeAsync(
             HttpClient http, string runtimeRootDir, Action<string> onStatus, Action<double?>? onProgress = null)
         {
+            onStatus?.Invoke("Android: Coming Soon"); return (false, "Android: Coming Soon");
             string sdk = Path.Combine(runtimeRootDir, "android");
             string cmdRoot = Path.Combine(sdk, "cmdline-tools");
             string latestDir = Path.Combine(cmdRoot, "latest");
@@ -875,9 +879,11 @@ namespace GreyEmu
 
         // ================= APK / XAPK INSTALL & GAME LAUNCH =================
 
-        public static async Task<(bool Ok, string? PackageName, string Error)> InstallAndLaunchPackageAsync(
+        // ANDROID_COMING_SOON_GUARD
+public static async Task<(bool Ok, string? PackageName, string Error)> InstallAndLaunchPackageAsync(
             string runtimeRootDir, string packageFilePath, Action<string>? onStatus, CancellationToken ct)
         {
+            onStatus?.Invoke("Android: Coming Soon"); return (false, null, "Android: Coming Soon");
             string ext = Path.GetExtension(packageFilePath).ToLowerInvariant();
             string? pkgName = ext == ".xapk"
                 ? TryReadPackageNameFromXapk(packageFilePath)
