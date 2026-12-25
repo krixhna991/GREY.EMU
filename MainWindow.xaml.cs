@@ -291,6 +291,7 @@ namespace GreyEmu
             });
 
             _standaloneHost = new StandaloneHost(this, GameViewportGrid, IsAnyModalOverlayOpen);
+            _standaloneHost.StatusChanged += msg => ShowToast(msg);
             _standaloneHost.Exited += () => Dispatcher.InvokeAsync(() =>
             {
                 if (_activeRom != null && IsStandaloneCore(_activeRom.CoreDllName))
@@ -2425,7 +2426,7 @@ namespace GreyEmu
                 ".d64" or ".t64" or ".prg" or ".crt" or ".tap" => "C64",
                 ".adf" or ".lha" or ".hdf" or ".adz" or ".dms" => "Amiga",
                 ".jar" => "J2ME",
-                ".swf" => "Flash",
+                ".swf" => "Flash", ".apk" or ".xapk" => "Android",
                 ".sis" or ".sisx" or ".n-gage" => "Symbian",
                 _ => "Arcade"
             };

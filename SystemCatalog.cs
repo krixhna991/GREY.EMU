@@ -225,7 +225,7 @@ namespace GreyEmu
             ".pce", ".a26", ".a52", ".a78", ".lnx", ".j64", ".jag",
             ".ngp", ".ngc", ".ws", ".wsc",
             ".d64", ".t64", ".prg", ".crt", ".tap", ".adf", ".lha", ".hdf", ".adz", ".dms",
-            ".jar", ".swf", ".sis", ".sisx", ".n-gage"
+            ".jar", ".swf", ".sis", ".sisx", ".n-gage", ".apk", ".xapk"
         };
 
         public static readonly HashSet<string> ExtractableConsoleExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -290,7 +290,8 @@ namespace GreyEmu
             ["Amiga"] = new("Amiga", "PUAE", "puae_libretro.dll", "#FF9F0A", "Commodore - Amiga"),
             ["J2ME"] = new("J2ME", "FreeJ2ME-Plus", "freej2me_plus_libretro.dll", "#FF9F0A", "Mobile - J2ME"),
             ["Flash"] = new("Flash", "Ruffle", "ruffle_standalone", "#FF453A", "Adobe - Flash"),
-            ["Symbian"] = new("Symbian", "EKA2L1", "eka2l1_standalone", "#64D2FF", "Nokia - N-Gage")
+            ["Symbian"] = new("Symbian", "EKA2L1", "eka2l1_standalone", "#64D2FF", "Nokia - N-Gage"),
+            ["Android"] = new("Android", "Android 11", "android_standalone", "#3DDC84", "Google - Android")
         };
 
         public static readonly string[] ChangeTypeOrder =
@@ -300,7 +301,7 @@ namespace GreyEmu
             "Sega CD", "Saturn", "Dreamcast", "Genesis", "32X",
             "Arcade", "MS-DOS", "DOOM", "Amiga", "C64",
             "NES", "FDS", "SNES", "GBA", "GBC", "GB",
-            "J2ME", "Flash", "Symbian"
+            "J2ME", "Flash", "Symbian", "Android"
         };
 
         public static List<CoreCatalogItem> CreateCoreCatalog() => new()
@@ -338,7 +339,8 @@ namespace GreyEmu
             new() { CoreId = "puae_libretro.dll", DisplayName = "Commodore Amiga", EngineLabel = "PUAE", PlatformsLabel = ".adf, .lha, .hdf", ShortBadge = "AMIGA", AccentHex = "#FF9F0A", Categories = new[] { "Amiga" }, IconCandidates = new[] { "Commodore - Amiga" } },
             new() { CoreId = "freej2me_plus_libretro.dll", DisplayName = "Java ME (J2ME)", EngineLabel = "FreeJ2ME-Plus • Win7", PlatformsLabel = ".jar", ShortBadge = "J2ME", AccentHex = "#FF9F0A", Kind = CoreEngineKind.J2me, Categories = new[] { "J2ME" }, IconCandidates = new[] { "Mobile - J2ME", "Java" } },
             new() { CoreId = "ruffle_standalone", DisplayName = "Adobe Flash", EngineLabel = "Ruffle • GPU", PlatformsLabel = ".swf", ShortBadge = "SWF", AccentHex = "#FF453A", Kind = CoreEngineKind.Standalone, Categories = new[] { "Flash" }, IconCandidates = new[] { "Adobe - Flash", "Flash" } },
-            new() { CoreId = "eka2l1_standalone", DisplayName = "Symbian OS / N-Gage", EngineLabel = "EKA2L1 • GPU", PlatformsLabel = ".sis, .sisx, .n-gage", ShortBadge = "S60", AccentHex = "#64D2FF", Kind = CoreEngineKind.Standalone, Categories = new[] { "Symbian" }, IconCandidates = new[] { "Nokia - N-Gage", "Mobile - Symbian" } }
+            new() { CoreId = "eka2l1_standalone", DisplayName = "Symbian OS / N-Gage", EngineLabel = "EKA2L1 • GPU", PlatformsLabel = ".sis, .sisx, .n-gage", ShortBadge = "S60", AccentHex = "#64D2FF", Kind = CoreEngineKind.Standalone, Categories = new[] { "Symbian" }, IconCandidates = new[] { "Nokia - N-Gage", "Mobile - Symbian" } },
+            new() { CoreId = "android_standalone", DisplayName = "Android (Offline Games)", EngineLabel = "Android 11 • GPU", PlatformsLabel = ".apk, .xapk", ShortBadge = "APK", AccentHex = "#3DDC84", Kind = CoreEngineKind.Standalone, Categories = new[] { "Android" }, IconCandidates = new[] { "Google - Android", "Android" } }
         };
 
         public static List<DrawerCategoryItem> CreateAllDrawerCategories() => new()
@@ -377,7 +379,8 @@ namespace GreyEmu
             new() { Tag = "Amiga", Label = "Amiga", IconCandidates = new[] { "Commodore - Amiga" } },
             new() { Tag = "J2ME", Label = "Java ME", IconCandidates = new[] { "Mobile - J2ME" } },
             new() { Tag = "Flash", Label = "Adobe Flash", IconCandidates = new[] { "Adobe - Flash" } },
-            new() { Tag = "Symbian", Label = "Symbian OS", IconCandidates = new[] { "Nokia - N-Gage" } }
+            new() { Tag = "Symbian", Label = "Symbian OS", IconCandidates = new[] { "Nokia - N-Gage" } },
+            new() { Tag = "Android", Label = "Android", IconCandidates = new[] { "Google - Android", "Android" } }
         };
 
         public static List<BiosPillItem> CreateBiosPills() => new()
