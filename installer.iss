@@ -1,12 +1,12 @@
 [Setup]
 AppName=GREY.EMU
-AppVersion=2.0.0
+AppVersion=2.1.0
 DefaultDirName={localappdata}\GREY.EMU
 DefaultGroupName=GREY.EMU
 DisableDirPage=no
 DisableProgramGroupPage=yes
 OutputDir=D:\GREY.EMUproj\publish
-OutputBaseFilename=GREY.EMU-Setup-v2.0.0
+OutputBaseFilename=GREY.EMU-Setup-v2.1.0
 SetupIconFile=D:\GREY.EMUproj\Assets\icon.ico
 UninstallDisplayIcon={app}\GreyEmu.exe
 Compression=lzma2
