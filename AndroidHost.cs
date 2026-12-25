@@ -505,9 +505,9 @@ namespace GreyEmu
                     onStatus("Fetching Android SDK Tools...");
                     string html = await http.GetStringAsync("https://developer.android.com/studio");
                     var m = Regex.Match(html, @"https://dl\.google\.com/android/repository/commandlinetools-win-[0-9]+_latest\.zip", RegexOptions.IgnoreCase);
-                    if (!m.Success) return (false, "SDK Link Not Found");
+                    string sdkUrl = m.Success ? m.Value : "https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip";
 
-                    bool dlOk = await StandaloneHost.DownloadFileWithProgressAsync(http, m.Value, tempZip, onStatus, onProgress, "Downloading SDK Tools");
+                    bool dlOk = await StandaloneHost.DownloadFileWithProgressAsync(http, sdkUrl, tempZip, onStatus, onProgress, "Downloading SDK Tools");
                     if (!dlOk) return (false, "Download Failed");
 
                     onProgress?.Invoke(null);

@@ -645,7 +645,7 @@ namespace GreyEmu
                     }
                     else
                     {
-                        onStatus("Reconnecting...");
+                        onStatus($"Reconnecting ({attempt + 1})...");
                     }
                     await Task.Delay(1000 * Math.Min(attempt + 1, 3));
                 }
@@ -801,7 +801,7 @@ namespace GreyEmu
                 onStatus("Fetching PCSX2...");
                 string? archiveUrl = null;
 
-                using (var doc = JsonDocument.Parse(await http.GetStringAsync("https://api.github.com/repos/PCSX2/pcsx2/releases?per_page=10")))
+                using (var doc = JsonDocument.Parse(/* GREY_PCSX2_USER_AGENT */ await (await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/PCSX2/pcsx2/releases?per_page=10") { Headers = { { "User-Agent", "GREY.EMU" } } })).Content.ReadAsStringAsync()))
                 {
                     foreach (var rel in doc.RootElement.EnumerateArray())
                     {

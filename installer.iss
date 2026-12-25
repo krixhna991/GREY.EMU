@@ -1,6 +1,6 @@
 [Setup]
 AppName=GREY.EMU
-AppVersion=1.0.0
+AppVersion=2.0.0
 DefaultDirName={localappdata}\GREY.EMU
 DefaultGroupName=GREY.EMU
 DisableDirPage=no
