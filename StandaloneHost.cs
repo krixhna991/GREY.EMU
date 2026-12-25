@@ -16,6 +16,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -26,7 +27,7 @@ namespace GreyEmu
 {
     /// <summary>
     /// Unified borderless GPU docking host + resilient IPv4-first resumable downloader
-    /// for all standalone engines: xemu, Xenia Canary, PCSX2, PPSSPP, Dolphin, RMG, Flycast, Azahar, Ruffle, EKA2L1, Android.
+    /// for all standalone engines: xemu, Xenia Canary, PCSX2, PPSSPP, Dolphin, RMG, Flycast, Azahar, Ruffle, EKA2L1, Android (Headless + scrcpy).
     /// </summary>
     public sealed class StandaloneHost : IDisposable
     {
@@ -34,6 +35,7 @@ namespace GreyEmu
 
         private const string BrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
         private const string SevenZipStandaloneUrl = "https://www.7-zip.org/a/7zr.exe";
+        private const string ScrcpyWindowTitle = "GREY_ANDROID_VIEW";
 
         private static readonly HttpClient _fastDlHttp = CreateFastDownloadClient();
 
@@ -43,12 +45,9 @@ namespace GreyEmu
         private const long WS_DLGFRAME = 0x00400000L, WS_POPUP = 0x80000000L;
         private const long WS_EX_APPWINDOW = 0x00040000L, WS_EX_TOOLWINDOW = 0x00000080L, WS_EX_WINDOWEDGE = 0x00000100L;
         private const long WS_EX_CLIENTEDGE = 0x00000200L, WS_EX_DLGMODALFRAME = 0x00000001L, WS_EX_STATICEDGE = 0x00020000L;
-        private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020, SWP_SHOWWINDOW = 0x0040, SWP_ASYNCWINDOWPOS = 0x4000;
+        private const uint SWP_NOSIZE = 0x0001, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020, SWP_ASYNCWINDOWPOS = 0x4000;
         private const int SW_HIDE = 0, SW_SHOW = 5, SW_SHOWNA = 8;
         private const int SRCCOPY = 0x00CC0020;
-
-        private static readonly IntPtr HWND_TOP = IntPtr.Zero;
-        private static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT { public int Left, Top, Right, Bottom; }
@@ -69,7 +68,6 @@ namespace GreyEmu
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
-        [DllImport("user32.dll")] private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
@@ -92,10 +90,20 @@ namespace GreyEmu
         private bool _hidden;
         private volatile bool _isActive;
         private volatile bool _androidBooting;
-        private volatile bool _androidBootCompleted;
-        private string _activeRuntimeRoot = string.Empty;
+
+        // Sleek dark-grey viewport backdrop while Android is docked (eliminates scrcpy border click-blinking!)
+        private Brush? _savedViewportBackground;
+        private bool _viewportBackgroundOverridden;
+
+        // Warm headless Android VM kept paused between games (0% CPU -> 1-3s next launch!)
+        private Process? _androidVmProcess;
+        private string _warmAndroidRuntimeRoot = string.Empty;
+        private string _warmAndroidGpuMode = "angle_indirect";
+        private bool _warmAndroidBooted;
         private string? _activeAndroidPkg;
+        private Task _androidPauseTask = Task.CompletedTask;
         private CancellationTokenSource? _androidCts;
+
         private int _launchToken;
         private float _volume = 0.85f;
         private bool _muted;
@@ -115,6 +123,54 @@ namespace GreyEmu
 
             _syncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
             _syncTimer.Tick += (_, _) => OnSyncTick();
+        }
+
+        private void SetAndroidBackdropOnUi(bool active)
+        {
+            if (!_owner.Dispatcher.CheckAccess())
+            {
+                _ = _owner.Dispatcher.BeginInvoke(() => SetAndroidBackdropOnUi(active));
+                return;
+            }
+
+            try
+            {
+                if (active)
+                {
+                    if (!_viewportBackgroundOverridden)
+                    {
+                        _savedViewportBackground = _viewport switch
+                        {
+                            Border b => b.Background,
+                            Panel p => p.Background,
+                            Control c => c.Background,
+                            _ => null
+                        };
+                        _viewportBackgroundOverridden = true;
+                    }
+
+                    var grey = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
+                    grey.Freeze();
+                    switch (_viewport)
+                    {
+                        case Border b: b.Background = grey; break;
+                        case Panel p: p.Background = grey; break;
+                        case Control c: c.Background = grey; break;
+                    }
+                }
+                else if (_viewportBackgroundOverridden)
+                {
+                    _viewportBackgroundOverridden = false;
+                    switch (_viewport)
+                    {
+                        case Border b: b.Background = _savedViewportBackground; break;
+                        case Panel p: p.Background = _savedViewportBackground; break;
+                        case Control c: c.Background = _savedViewportBackground; break;
+                    }
+                    _savedViewportBackground = null;
+                }
+            }
+            catch { }
         }
 
         private static HttpClient CreateFastDownloadClient()
@@ -1045,6 +1101,9 @@ namespace GreyEmu
             Stop();
             error = string.Empty;
 
+            if (!coreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase) && _androidVmProcess != null)
+                ShutdownWarmAndroidVmInBackground();
+
             string? exe = FindEngineExe(runtimeRootDir, coreId);
             if (string.IsNullOrEmpty(exe))
             {
@@ -1066,23 +1125,7 @@ namespace GreyEmu
                         if (!AndroidHost.EnsureHypervisorReady(out error))
                             return false;
 
-                        AndroidHost.EnsureGamingAvdConfig(runtimeRootDir);
-                        bool useQuickBoot = AndroidHost.HasCleanSnapshot(runtimeRootDir);
-
-                        psi.CreateNoWindow = true;
-                        AndroidHost.ApplyPortableEnv(psi, runtimeRootDir);
-                        psi.ArgumentList.Add("-avd");
-                        psi.ArgumentList.Add(AndroidHost.AvdName);
-                        psi.ArgumentList.Add("-gpu");
-                        psi.ArgumentList.Add("host");
-                        psi.ArgumentList.Add("-feature");
-                        psi.ArgumentList.Add("-Vulkan");
-                        if (!useQuickBoot)
-                            psi.ArgumentList.Add("-no-snapshot-load");
-                        psi.ArgumentList.Add("-port");
-                        psi.ArgumentList.Add(AndroidHost.EmulatorPort.ToString());
-
-                        return StartAndroidGameOnly(psi, runtimeRootDir, fullRom, useQuickBoot, out error);
+                        return StartAndroidHeadless(exe, workDir, runtimeRootDir, fullRom, out error);
                     }
 
                     case "xemu_standalone":
@@ -1317,184 +1360,167 @@ namespace GreyEmu
             return true;
         }
 
-        // ================= ANDROID GAME-ONLY HIDDEN BOOT + DOCKING =================
+        // ================= HEADLESS ANDROID (-no-window) + SCRCPY + INSTANT PAUSE/RESUME =================
 
-        private bool StartAndroidGameOnly(ProcessStartInfo psi, string runtimeRootDir, string apkPath, bool useQuickBoot, out string error)
+        private bool StartAndroidHeadless(string emuExe, string workDir, string runtimeRootDir, string apkPath, out string error)
         {
             error = string.Empty;
-            var existingWindows = SnapshotVisibleWindows();
 
             int token = ++_launchToken;
             ActiveCoreId = "android_standalone";
-            _activeRuntimeRoot = runtimeRootDir;
+            _warmAndroidRuntimeRoot = runtimeRootDir;
             _activeAndroidPkg = null;
             _isActive = true;
             _androidBooting = true;
-            _androidBootCompleted = false;
             _androidCts = new CancellationTokenSource();
 
-            _ = DockAndroidGameAsync(psi, token, runtimeRootDir, apkPath, useQuickBoot, existingWindows, _androidCts.Token);
+            _ = RunAndroidHeadlessAsync(emuExe, workDir, token, runtimeRootDir, apkPath, _androidCts.Token);
             return true;
         }
 
-        private static IntPtr FindAndroidMainWindow(HashSet<IntPtr> existingWindows, out uint emuPid)
+        private void ShutdownWarmAndroidVmInBackground()
         {
-            IntPtr found = IntPtr.Zero;
-            uint foundPid = 0;
-            int bestArea = 0;
+            var vm = _androidVmProcess;
+            string root = _warmAndroidRuntimeRoot;
+            string gpuMode = _warmAndroidGpuMode;
+            bool saveSnap = _warmAndroidBooted;
+            _androidVmProcess = null;
+            _warmAndroidBooted = false;
 
-            EnumWindows((hWnd, _) =>
+            if (vm == null && AndroidHost.FindQemuProcessId() == 0) return;
+
+            _ = Task.Run(() =>
             {
-                if (!IsWindow(hWnd)) return true;
-                if (existingWindows.Contains(hWnd)) return true;
-
-                var title = new StringBuilder(256);
-                GetWindowText(hWnd, title, title.Capacity);
-                string t = title.ToString();
-                if (!t.Contains("Android Emulator", StringComparison.OrdinalIgnoreCase)) return true;
-
-                if (!GetWindowRect(hWnd, out RECT r)) return true;
-                int w = r.Right - r.Left, h = r.Bottom - r.Top;
-                int area = Math.Max(0, w) * Math.Max(0, h);
-                if (area >= bestArea)
-                {
-                    bestArea = area;
-                    found = hWnd;
-                    GetWindowThreadProcessId(hWnd, out foundPid);
-                }
-                return true;
-            }, IntPtr.Zero);
-
-            emuPid = foundPid;
-            return found;
+                try { AndroidHost.ShutdownVmGracefully(root, vm, gpuMode, saveSnap); }
+                finally { try { vm?.Dispose(); } catch { } }
+            });
         }
 
-        private static void ParkWindowBehindOwner(IntPtr hwnd, int x, int y, int w, int h, ref bool positionedOnce)
+        private async Task<bool> BootHeadlessAndroidVmAsync(
+            string emuExe, string workDir, string runtimeRootDir, string gpuMode, int token, Action<string> notify, CancellationToken ct)
         {
-            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+            await Task.Run(() => AndroidHost.EnsureGamingAvdConfig(runtimeRootDir, gpuMode, cleanupRunning: true), ct);
+            bool useQuickBoot = AndroidHost.HasCleanSnapshot(runtimeRootDir, gpuMode);
+            notify(useQuickBoot ? "Quick-booting Android..." : "Booting Android engine...");
 
-            long ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE).ToInt64();
-            if ((ex & WS_EX_TOOLWINDOW) == 0 || (ex & WS_EX_APPWINDOW) != 0)
+            var vmPsi = new ProcessStartInfo
             {
-                ex = (ex & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new IntPtr(ex));
+                FileName = emuExe,
+                WorkingDirectory = workDir,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            AndroidHost.ApplyPortableEnv(vmPsi, runtimeRootDir);
+            vmPsi.ArgumentList.Add("-avd");
+            vmPsi.ArgumentList.Add(AndroidHost.AvdName);
+            vmPsi.ArgumentList.Add("-gpu");
+            vmPsi.ArgumentList.Add(gpuMode);
+            vmPsi.ArgumentList.Add("-feature");
+            vmPsi.ArgumentList.Add("-Vulkan");
+            vmPsi.ArgumentList.Add("-no-window");
+            vmPsi.ArgumentList.Add("-no-boot-anim");
+            vmPsi.ArgumentList.Add("-no-metrics");
+            if (!useQuickBoot)
+                vmPsi.ArgumentList.Add("-no-snapshot-load");
+            vmPsi.ArgumentList.Add("-port");
+            vmPsi.ArgumentList.Add(AndroidHost.EmulatorPort.ToString());
+
+            var vmProc = new Process { StartInfo = vmPsi };
+            if (!vmProc.Start())
+            {
+                vmProc.Dispose();
+                return false;
             }
+            _androidVmProcess = vmProc;
+            _warmAndroidGpuMode = gpuMode;
 
-            if (GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != IntPtr.Zero)
-                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, IntPtr.Zero);
-
-            if (!positionedOnce && w > 120 && h > 120)
+            bool booted = await AndroidHost.WaitForBootCompletedAsync(
+                runtimeRootDir, vmProc, () => token != _launchToken, notify, ct);
+            if (!booted)
             {
-                // Keep on the real monitor directly behind GREY.EMU so AMD OpenGL never suspends
-                SetWindowPos(hwnd, HWND_BOTTOM, x, y, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-                positionedOnce = true;
+                AndroidHost.ClearSnapshotMarker(runtimeRootDir);
+                try { if (!vmProc.HasExited) vmProc.Kill(entireProcessTree: true); } catch { }
+                try { vmProc.Dispose(); } catch { }
+                _androidVmProcess = null;
             }
-            else
-            {
-                SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-            }
+            return booted;
         }
 
-        private static void HideAllWindowsOfPid(uint pid, IntPtr exceptHwnd)
-        {
-            if (pid == 0) return;
-            EnumWindows((hWnd, _) =>
-            {
-                if (hWnd == exceptHwnd || !IsWindowVisible(hWnd)) return true;
-                GetWindowThreadProcessId(hWnd, out uint winPid);
-                if (winPid == pid)
-                    ShowWindowAsync(hWnd, SW_HIDE);
-                return true;
-            }, IntPtr.Zero);
-        }
-
-        private void ApplyAndroidDockStyle(IntPtr hwnd)
-        {
-            IntPtr ownerHwnd = new WindowInteropHelper(_owner).Handle;
-
-            long exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE).ToInt64();
-            exStyle &= ~(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME | WS_EX_STATICEDGE);
-            exStyle |= WS_EX_TOOLWINDOW;
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
-
-            if (ownerHwnd != IntPtr.Zero)
-                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, ownerHwnd);
-
-            // Clear any window region so AMD Radeon OpenGL swapchain stays intact
-            SetWindowRgn(hwnd, IntPtr.Zero, true);
-            try { int noRound = 1; DwmSetWindowAttribute(hwnd, 33, ref noRound, sizeof(int)); } catch { }
-            _hidden = false;
-        }
-
-        private async Task DockAndroidGameAsync(
-            ProcessStartInfo psi, int token, string runtimeRootDir, string apkPath, bool useQuickBoot, HashSet<IntPtr> existingWindows, CancellationToken ct)
+        private async Task RunAndroidHeadlessAsync(
+            string emuExe, string workDir, int token, string runtimeRootDir, string apkPath, CancellationToken ct)
         {
             void Notify(string msg) => _owner.Dispatcher.BeginInvoke(() => StatusChanged?.Invoke(msg));
 
             try
             {
-                Notify(useQuickBoot ? "Quick-booting Android..." : "Booting Android engine (first run)...");
-
-                int parkX = 120, parkY = 120, parkW = 360, parkH = 640;
-                await _owner.Dispatcher.InvokeAsync(() =>
+                if (!_androidPauseTask.IsCompleted)
                 {
-                    if (TryComputeAndroidRect(out int ax, out int ay, out int aw, out int ah))
+                    try { await _androidPauseTask.WaitAsync(ct); } catch { }
+                }
+                if (token != _launchToken || ct.IsCancellationRequested) return;
+
+                var (scrcpyOk, scrcpyExe, scrcpyErr) = await AndroidHost.EnsureScrcpyInstalledAsync(
+                    _fastDlHttp, runtimeRootDir, Notify, ct);
+                if (token != _launchToken || ct.IsCancellationRequested) return;
+
+                if (!scrcpyOk || string.IsNullOrEmpty(scrcpyExe))
+                {
+                    Notify(scrcpyErr);
+                    await _owner.Dispatcher.InvokeAsync(() =>
                     {
-                        parkX = ax; parkY = ay; parkW = aw; parkH = ah;
-                    }
-                });
+                        MessageBox.Show(scrcpyErr, "Android Display Setup Failed - GREY.EMU", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        Stop();
+                        Exited?.Invoke();
+                    });
+                    return;
+                }
 
                 await AndroidHost.EnsureAdbServerRunningAsync(runtimeRootDir, ct);
                 if (token != _launchToken || ct.IsCancellationRequested) return;
 
-                var proc = new Process { StartInfo = psi };
-                if (!proc.Start())
+                bool warmReady = false;
+                if (_warmAndroidBooted)
                 {
-                    proc.Dispose();
-                    Notify("Failed to start Android engine.");
-                    await _owner.Dispatcher.InvokeAsync(() => { Stop(); Exited?.Invoke(); });
-                    return;
+                    Notify("Resuming Android...");
+                    warmReady = await AndroidHost.TryResumeWarmVmAsync(runtimeRootDir, _androidVmProcess, ct);
                 }
-                _process = proc;
-
-                var hideWatcher = Task.Run(async () =>
-                {
-                    bool positionedOnce = false;
-                    while (_androidBooting && token == _launchToken && !ct.IsCancellationRequested)
-                    {
-                        IntPtr mainWin = FindAndroidMainWindow(existingWindows, out uint pid);
-                        if (mainWin != IntPtr.Zero)
-                        {
-                            _hwnd = mainWin;
-                            if (pid != 0) _trackedPid = pid;
-                            ParkWindowBehindOwner(mainWin, parkX, parkY, parkW, parkH, ref positionedOnce);
-                            HideAllWindowsOfPid(pid, mainWin);
-                        }
-                        try { await Task.Delay(120, ct); } catch { break; }
-                    }
-                }, ct);
-
-                bool booted = await AndroidHost.WaitForBootCompletedAsync(
-                    runtimeRootDir, proc, () => token != _launchToken, Notify, ct);
-
                 if (token != _launchToken || ct.IsCancellationRequested) return;
 
-                if (!booted)
+                if (!warmReady)
                 {
-                    AndroidHost.ClearSnapshotMarker(runtimeRootDir);
-                    Notify("Android engine failed to boot.");
-                    await _owner.Dispatcher.InvokeAsync(() => { Stop(); Exited?.Invoke(); });
-                    return;
+                    _warmAndroidBooted = false;
+                    try { _androidVmProcess?.Dispose(); } catch { }
+                    _androidVmProcess = null;
+
+                    string gpuMode = await Task.Run(() => AndroidHost.ResolveCompatGpuMode(runtimeRootDir), ct);
+                    bool booted = await BootHeadlessAndroidVmAsync(emuExe, workDir, runtimeRootDir, gpuMode, token, Notify, ct);
+                    if (token != _launchToken || ct.IsCancellationRequested) return;
+
+                    // Automatic fallback to SwiftShader if ANGLE D3D11 isn't supported by this emulator build
+                    if (!booted && !gpuMode.Equals("swiftshader_indirect", StringComparison.OrdinalIgnoreCase))
+                    {
+                        AndroidHost.ForceFallbackGpuMode();
+                        Notify("Switching to compatibility GPU...");
+                        booted = await BootHeadlessAndroidVmAsync(emuExe, workDir, runtimeRootDir, "swiftshader_indirect", token, Notify, ct);
+                        if (token != _launchToken || ct.IsCancellationRequested) return;
+                    }
+
+                    if (!booted)
+                    {
+                        Notify("Android engine failed to boot.");
+                        await _owner.Dispatcher.InvokeAsync(() => { Stop(); Exited?.Invoke(); });
+                        return;
+                    }
+
+                    _warmAndroidBooted = true;
+                    await AndroidHost.DisableBackgroundBloatOnceAsync(runtimeRootDir, ct);
                 }
 
-                _androidBootCompleted = true;
-                AndroidHost.MarkSnapshotClean(runtimeRootDir);
-
                 await AndroidHost.ApplyGameOnlySystemUiAsync(runtimeRootDir, ct);
+                if (token != _launchToken || ct.IsCancellationRequested) return;
 
                 var (ok, pkgName, installErr) = await AndroidHost.InstallAndLaunchPackageAsync(
                     runtimeRootDir, apkPath, Notify, ct);
-
                 if (token != _launchToken || ct.IsCancellationRequested) return;
 
                 if (!ok || string.IsNullOrWhiteSpace(pkgName))
@@ -1510,57 +1536,147 @@ namespace GreyEmu
                 }
 
                 _activeAndroidPkg = pkgName;
-
-                await Task.Delay(1500, ct);
+                await Task.Delay(700, ct);
                 if (token != _launchToken || ct.IsCancellationRequested) return;
 
-                var winSw = Stopwatch.StartNew();
-                while (_hwnd == IntPtr.Zero && winSw.ElapsedMilliseconds < 5000 && token == _launchToken)
+                bool aliveAtReveal = await AndroidHost.IsGameInForegroundAsync(runtimeRootDir, pkgName, ct);
+                if (!aliveAtReveal)
                 {
-                    _hwnd = FindAndroidMainWindow(existingWindows, out uint pid);
-                    if (pid != 0) _trackedPid = pid;
-                    if (_hwnd == IntPtr.Zero) await Task.Delay(50, ct);
+                    Notify("Game closed during startup.");
+                    await _owner.Dispatcher.InvokeAsync(() =>
+                    {
+                        if (token != _launchToken) return;
+                        Stop();
+                        Exited?.Invoke();
+                    });
+                    return;
                 }
 
-                _androidBooting = false;
-                try { await hideWatcher; } catch { }
-
-                if (token != _launchToken || _hwnd == IntPtr.Zero || !IsWindow(_hwnd))
+                // Spawn tight aspect-fit scrcpy (NO internal grey borders -> clicking grey sides hits GREY.EMU directly, zero blink!)
+                int vx = 100, vy = 100, vw = 900, vh = 600;
+                HashSet<IntPtr> existingWindows = new();
+                await _owner.Dispatcher.InvokeAsync(() =>
                 {
+                    TryComputeViewportRect(out vx, out vy, out vw, out vh);
+                    existingWindows = SnapshotVisibleWindows();
+                });
+
+                int initW = Math.Min(vw, (int)Math.Round(vh * (480.0 / 848.0)));
+                int initX = vx + (vw - initW) / 2;
+
+                var scrcpyPsi = new ProcessStartInfo
+                {
+                    FileName = scrcpyExe,
+                    WorkingDirectory = Path.GetDirectoryName(scrcpyExe) ?? AndroidHost.GetScrcpyDir(runtimeRootDir),
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true
+                };
+                AndroidHost.ApplyPortableEnv(scrcpyPsi, runtimeRootDir);
+                scrcpyPsi.Environment["ADB"] = AndroidHost.GetAdbPath(runtimeRootDir);
+                scrcpyPsi.ArgumentList.Add("-s");
+                scrcpyPsi.ArgumentList.Add(AndroidHost.Serial);
+                scrcpyPsi.ArgumentList.Add($"--window-title={ScrcpyWindowTitle}");
+                scrcpyPsi.ArgumentList.Add("--window-borderless");
+                scrcpyPsi.ArgumentList.Add($"--window-x={initX}");
+                scrcpyPsi.ArgumentList.Add($"--window-y={vy}");
+                scrcpyPsi.ArgumentList.Add($"--window-height={vh}");
+                scrcpyPsi.ArgumentList.Add("--no-audio");
+                scrcpyPsi.ArgumentList.Add("-b");
+                scrcpyPsi.ArgumentList.Add("3M");
+                scrcpyPsi.ArgumentList.Add("--max-fps=45");
+                scrcpyPsi.ArgumentList.Add("--stay-awake");
+
+                var scrcpyErrBuf = new StringBuilder();
+                var scrcpyProc = new Process { StartInfo = scrcpyPsi };
+                scrcpyProc.ErrorDataReceived += (_, e) =>
+                {
+                    if (!string.IsNullOrWhiteSpace(e.Data) && scrcpyErrBuf.Length < 1000)
+                        scrcpyErrBuf.AppendLine(e.Data);
+                };
+
+                if (!scrcpyProc.Start())
+                {
+                    scrcpyProc.Dispose();
+                    Notify("Failed to launch Android display.");
                     await _owner.Dispatcher.InvokeAsync(() => { Stop(); Exited?.Invoke(); });
                     return;
                 }
+                scrcpyProc.BeginErrorReadLine();
+                _process = scrcpyProc;
+
+                IntPtr scrcpyHwnd = IntPtr.Zero;
+                var winSw = Stopwatch.StartNew();
+                while (winSw.ElapsedMilliseconds < 12000 && token == _launchToken && !ct.IsCancellationRequested)
+                {
+                    scrcpyHwnd = FindGameWindow(scrcpyProc.Id, ScrcpyWindowTitle, existingWindows);
+                    if (scrcpyHwnd != IntPtr.Zero) break;
+                    if (scrcpyProc.HasExited) break;
+                    await Task.Delay(25, ct);
+                }
+
+                if (token != _launchToken || ct.IsCancellationRequested) return;
+
+                if (scrcpyHwnd == IntPtr.Zero || !IsWindow(scrcpyHwnd))
+                {
+                    string errDetail = scrcpyErrBuf.ToString().Trim();
+                    Notify("Android display failed to start.");
+                    await _owner.Dispatcher.InvokeAsync(() =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(errDetail))
+                            MessageBox.Show(errDetail, "Android Display Error - GREY.EMU", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        Stop();
+                        Exited?.Invoke();
+                    });
+                    return;
+                }
+
+                _hwnd = scrcpyHwnd;
+                uint qemuPid = AndroidHost.FindQemuProcessId();
+                _trackedPid = qemuPid != 0 ? qemuPid : (uint)scrcpyProc.Id;
+                _androidBooting = false;
 
                 await _owner.Dispatcher.InvokeAsync(() =>
                 {
                     if (token != _launchToken || _hwnd == IntPtr.Zero || !IsWindow(_hwnd)) return;
-                    HideAllWindowsOfPid(_trackedPid, _hwnd);
-                    ApplyAndroidDockStyle(_hwnd);
+                    SetAndroidBackdropOnUi(true);
+                    ApplySeamlessStyle(_hwnd);
                     SyncBounds(forceFrameChanged: true, activate: true);
                     _syncTimer.Start();
                     if (_trackedPid != 0) ProcessAudioHelper.SetProcessVolume(_trackedPid, _volume, _muted);
                 });
 
                 await Task.Delay(800, ct);
-                if (token == _launchToken && _hwnd != IntPtr.Zero && IsWindow(_hwnd))
+                if (token == _launchToken && _isActive)
                 {
-                    await _owner.Dispatcher.InvokeAsync(() =>
+                    uint audioPid = AndroidHost.FindQemuProcessId();
+                    if (audioPid != 0)
                     {
-                        HideAllWindowsOfPid(_trackedPid, _hwnd);
-                        SyncBounds(forceFrameChanged: false, activate: false);
-                        if (_trackedPid != 0) ProcessAudioHelper.SetProcessVolume(_trackedPid, _volume, _muted);
-                    });
+                        _trackedPid = audioPid;
+                        ProcessAudioHelper.SetProcessVolume(audioPid, _volume, _muted);
+                    }
                 }
 
-                await Task.Delay(5000, ct);
-                int homeHits = 0;
+                await Task.Delay(1200, ct);
+                int notInGameHits = 0;
                 while (token == _launchToken && _isActive && !ct.IsCancellationRequested)
                 {
-                    bool onHome = await AndroidHost.IsOnHomeLauncherAsync(runtimeRootDir, pkgName, ct);
-                    if (onHome)
+                    if (scrcpyProc.HasExited)
                     {
-                        homeHits++;
-                        if (homeHits >= 2)
+                        await _owner.Dispatcher.InvokeAsync(() =>
+                        {
+                            if (token != _launchToken) return;
+                            Stop();
+                            Exited?.Invoke();
+                        });
+                        return;
+                    }
+
+                    bool inGame = await AndroidHost.IsGameInForegroundAsync(runtimeRootDir, pkgName, ct);
+                    if (!inGame)
+                    {
+                        notInGameHits++;
+                        if (notInGameHits >= 2)
                         {
                             await _owner.Dispatcher.InvokeAsync(() =>
                             {
@@ -1573,9 +1689,9 @@ namespace GreyEmu
                     }
                     else
                     {
-                        homeHits = 0;
+                        notInGameHits = 0;
                     }
-                    await Task.Delay(2000, ct);
+                    await Task.Delay(1000, ct);
                 }
             }
             catch (OperationCanceledException) { }
@@ -1679,33 +1795,9 @@ namespace GreyEmu
             catch { return false; }
         }
 
-        private bool TryComputeAndroidRect(out int x, out int y, out int w, out int h)
-        {
-            x = y = w = h = 0;
-            if (!TryComputeViewportRect(out int vx, out int vy, out int vw, out int vh))
-                return false;
-
-            const double aspect = 720.0 / 1280.0;
-            int fitH = vh;
-            int fitW = (int)Math.Round(fitH * aspect);
-            if (fitW > vw)
-            {
-                fitW = vw;
-                fitH = Math.Max(120, (int)Math.Round(fitW / aspect));
-            }
-            x = vx + (vw - fitW) / 2;
-            y = vy + (vh - fitH) / 2;
-            w = fitW;
-            h = fitH;
-            return true;
-        }
-
         public void SyncBounds(bool forceFrameChanged = false, bool activate = false)
         {
             if (_androidBooting || _hwnd == IntPtr.Zero || !IsWindow(_hwnd)) return;
-
-            bool isAndroid = ActiveCoreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase);
-            if (isAndroid) HideAllWindowsOfPid(_trackedPid, _hwnd);
 
             if (_owner.WindowState == WindowState.Minimized || !_owner.IsVisible || _shouldHide())
             {
@@ -1713,45 +1805,9 @@ namespace GreyEmu
                 return;
             }
 
-            int x, y, w, h;
-            if (isAndroid)
-            {
-                if (!TryComputeAndroidRect(out x, out y, out w, out h)) return;
+            if (!TryComputeViewportRect(out int x, out int y, out int w, out int h)) return;
 
-                IntPtr ownerHwnd = new WindowInteropHelper(_owner).Handle;
-                bool ownerReset = ownerHwnd != IntPtr.Zero && GetWindowLongPtrW(_hwnd, GWLP_HWNDPARENT) != ownerHwnd;
-                if (ownerReset)
-                    SetWindowLongPtrW(_hwnd, GWLP_HWNDPARENT, ownerHwnd);
-
-                bool differs = true;
-                if (!forceFrameChanged && GetWindowRect(_hwnd, out RECT ar))
-                    differs = Math.Abs(ar.Left - x) > 6 || Math.Abs(ar.Top - y) > 6 ||
-                              Math.Abs((ar.Right - ar.Left) - w) > 6 || Math.Abs((ar.Bottom - ar.Top) - h) > 6;
-
-                if (activate || ownerReset)
-                {
-                    SetWindowPos(_hwnd, HWND_TOP, x, y, w, h,
-                        SWP_SHOWWINDOW | (activate ? 0u : SWP_NOACTIVATE) | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
-                    ShowWindow(_hwnd, activate ? SW_SHOW : SW_SHOWNA);
-                    _hidden = false;
-                    if (activate) SetForegroundWindow(_hwnd);
-                }
-                else if (differs || forceFrameChanged)
-                {
-                    SetWindowPos(_hwnd, IntPtr.Zero, x, y, w, h,
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
-                }
-
-                if (_hidden || !IsWindowVisible(_hwnd))
-                {
-                    ShowWindow(_hwnd, SW_SHOWNA);
-                    SetWindowPos(_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                    _hidden = false;
-                }
-                return;
-            }
-
-            if (!TryComputeViewportRect(out x, out y, out w, out h)) return;
+            bool isAndroid = ActiveCoreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase);
 
             if (GetMenu(_hwnd) != IntPtr.Zero)
             {
@@ -1769,11 +1825,48 @@ namespace GreyEmu
                 forceFrameChanged = true;
             }
 
-            bool nonAndroidDiffers = true;
-            if (!forceFrameChanged && GetWindowRect(_hwnd, out RECT r))
-                nonAndroidDiffers = Math.Abs(r.Left - x) > 1 || Math.Abs(r.Top - y) > 1 || Math.Abs((r.Right - r.Left) - w) > 1 || Math.Abs((r.Bottom - r.Top) - h) > 1;
+            if (isAndroid)
+            {
+                // Keep scrcpy tightly aspect-fitted & centered (auto Portrait + Landscape, zero internal grey border)
+                GetWindowRect(_hwnd, out RECT ar);
+                int curW = ar.Right - ar.Left;
+                int curH = ar.Bottom - ar.Top;
+                double aspect = (curW > 40 && curH > 40) ? (double)curW / curH : (480.0 / 848.0);
 
-            if (nonAndroidDiffers || forceFrameChanged)
+                int fitH = h;
+                int fitW = (int)Math.Round(fitH * aspect);
+                if (fitW > w)
+                {
+                    fitW = w;
+                    fitH = Math.Max(90, (int)Math.Round(fitW / aspect));
+                }
+                int cx = x + (w - fitW) / 2;
+                int cy = y + (h - fitH) / 2;
+
+                bool sizeDiffers = Math.Abs(curW - fitW) > 6 || Math.Abs(curH - fitH) > 6;
+                bool posDiffers = Math.Abs(ar.Left - cx) > 2 || Math.Abs(ar.Top - cy) > 2;
+
+                if (forceFrameChanged || sizeDiffers)
+                    SetWindowPos(_hwnd, IntPtr.Zero, cx, cy, fitW, fitH,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
+                else if (posDiffers)
+                    SetWindowPos(_hwnd, IntPtr.Zero, cx, cy, 0, 0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+
+                if (_hidden)
+                {
+                    ShowWindowAsync(_hwnd, activate ? SW_SHOW : SW_SHOWNA);
+                    _hidden = false;
+                    if (activate) SetForegroundWindow(_hwnd);
+                }
+                return;
+            }
+
+            bool differs = true;
+            if (!forceFrameChanged && GetWindowRect(_hwnd, out RECT r))
+                differs = Math.Abs(r.Left - x) > 1 || Math.Abs(r.Top - y) > 1 || Math.Abs((r.Right - r.Left) - w) > 1 || Math.Abs((r.Bottom - r.Top) - h) > 1;
+
+            if (differs || forceFrameChanged)
                 SetWindowPos(_hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
 
             if (_hidden)
@@ -1815,6 +1908,7 @@ namespace GreyEmu
                 _trackedPid = 0;
                 _isActive = false;
                 ActiveCoreId = string.Empty;
+                SetAndroidBackdropOnUi(false);
                 Exited?.Invoke();
                 return;
             }
@@ -1934,17 +2028,15 @@ namespace GreyEmu
         {
             _launchToken++;
             bool wasAndroid = ActiveCoreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase);
-            bool saveSnapshot = wasAndroid && _androidBootCompleted;
-            string runtimeRoot = _activeRuntimeRoot;
+            string runtimeRoot = _warmAndroidRuntimeRoot;
             string? activePkg = _activeAndroidPkg;
 
             _isActive = false;
             _androidBooting = false;
-            _androidBootCompleted = false;
             ActiveCoreId = string.Empty;
-            _activeRuntimeRoot = string.Empty;
             _activeAndroidPkg = null;
             _syncTimer.Stop();
+            SetAndroidBackdropOnUi(false);
 
             try { _androidCts?.Cancel(); _androidCts?.Dispose(); } catch { }
             _androidCts = null;
@@ -1957,18 +2049,32 @@ namespace GreyEmu
 
             if (hwnd != IntPtr.Zero && IsWindow(hwnd))
             {
-                ShowWindow(hwnd, SW_HIDE);
-                GetWindowThreadProcessId(hwnd, out uint winPid);
-                if (winPid != 0) pidToKill = winPid;
+                ShowWindowAsync(hwnd, SW_HIDE);
+                if (!wasAndroid)
+                {
+                    GetWindowThreadProcessId(hwnd, out uint winPid);
+                    if (winPid != 0) pidToKill = winPid;
+                }
             }
 
             var proc = _process;
             _process = null;
 
-            if (wasAndroid && !string.IsNullOrWhiteSpace(runtimeRoot))
+            if (proc != null)
             {
-                AndroidHost.ShutdownGracefully(runtimeRoot, proc, pidToKill, activePkg, saveSnapshot);
-                try { proc?.Dispose(); } catch { }
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                finally { try { proc.Dispose(); } catch { } }
+            }
+
+            if (wasAndroid)
+            {
+                // Mute QEMU Windows audio session immediately so pausing VM never loops glitch sound
+                uint qemuAudioPid = pidToKill != 0 ? pidToKill : AndroidHost.FindQemuProcessId();
+                if (qemuAudioPid != 0)
+                    ProcessAudioHelper.SetProcessVolume(qemuAudioPid, 0f, true);
+
+                if (_warmAndroidBooted && !string.IsNullOrWhiteSpace(runtimeRoot))
+                    _androidPauseTask = Task.Run(() => AndroidHost.PauseWarmVmAsync(runtimeRoot, activePkg));
                 return;
             }
 
@@ -1981,13 +2087,32 @@ namespace GreyEmu
                 }
                 catch { }
             }
-
-            if (proc == null) return;
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-            finally { try { proc.Dispose(); } catch { } }
         }
 
-        public void Dispose() => Stop();
+        public void Dispose()
+        {
+            try { if (_owner.Dispatcher.CheckAccess()) _owner.Hide(); } catch { }
+
+            string root = _warmAndroidRuntimeRoot;
+            string gpuMode = _warmAndroidGpuMode;
+            bool saveSnap = _warmAndroidBooted;
+            string? activePkg = _activeAndroidPkg;
+            var vm = _androidVmProcess;
+
+            _warmAndroidBooted = false;
+            _androidVmProcess = null;
+
+            Stop();
+
+            uint disposeQemuPid = AndroidHost.FindQemuProcessId();
+            if (disposeQemuPid != 0) ProcessAudioHelper.SetProcessVolume(disposeQemuPid, 0f, true);
+
+            if ((vm != null || disposeQemuPid != 0) && !string.IsNullOrWhiteSpace(root))
+            {
+                AndroidHost.LaunchDetachedShutdown(root, activePkg, gpuMode, saveSnap);
+                try { vm?.Dispose(); } catch { }
+            }
+        }
 
         private static class ProcessAudioHelper
         {

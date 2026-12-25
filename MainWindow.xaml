@@ -1599,7 +1599,8 @@
                             <Border BorderThickness="1" ClipToBounds="True" CornerRadius="14">
                                 <Border.BorderBrush><LinearGradientBrush EndPoint="0,1" StartPoint="0,0"><GradientStop Color="#20FFFFFF" Offset="0.0"/><GradientStop Color="#06FFFFFF" Offset="0.45"/><GradientStop Color="#40000000" Offset="1.0"/></LinearGradientBrush></Border.BorderBrush>
                                 <Border.Background><LinearGradientBrush EndPoint="0,1" StartPoint="0,0"><GradientStop Color="#1C1C22" Offset="0.0"/><GradientStop Color="#111115" Offset="1.0"/></LinearGradientBrush></Border.Background>
-                                <StackPanel Margin="22">
+                                <ScrollViewer HorizontalScrollBarVisibility="Disabled" MaxHeight="540" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel Margin="22">
                                     <Grid Margin="0,0,0,14">
                                         <TextBlock FontSize="14" FontWeight="ExtraBold" Foreground="#F5F5F7" Text="SETTINGS" VerticalAlignment="Center"/>
                                         <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -1669,6 +1670,13 @@
                                         <TextBlock FontSize="12" FontWeight="Bold" Foreground="#D1D1D6" Grid.Column="2" HorizontalAlignment="Right" Text="85%" VerticalAlignment="Center" x:Name="VolumePercentText"/>
                                     </Grid>
 
+                                    <Button Click="AndroidInternetToggle_Click" Height="36" HorizontalContentAlignment="Stretch" Margin="0,0,0,10" Padding="14,0" Style="{StaticResource Tactile3DBtn}" ToolTip="Toggle Internet for Android Games (OFF blocks ads &amp; reduces lag)" x:Name="AndroidInternetBtn">
+                                        <Grid>
+                                            <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#F5F5F7" HorizontalAlignment="Left" Text="Android Internet" VerticalAlignment="Center"/>
+                                            <TextBlock FontSize="11" FontWeight="Bold" Foreground="#FF5449" HorizontalAlignment="Right" Text="OFF • No Ads" VerticalAlignment="Center" x:Name="SettingsAndroidNetBadge"/>
+                                        </Grid>
+                                    </Button>
+
                                     <Button Click="OpenCoreManager_Click" Height="36" HorizontalContentAlignment="Stretch" Margin="0,0,0,10" Padding="14,0" Style="{StaticResource Tactile3DBtn}" x:Name="SettingsCoreMgrBtn">
                                         <Grid>
                                             <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#F5F5F7" HorizontalAlignment="Left" Text="Core Manager (Install / Delete)" VerticalAlignment="Center"/>
@@ -1689,7 +1697,8 @@
                                         <Button Click="OpenScreenshotsFolder_Click" Content="Screenshots" Foreground="#64D2FF" Grid.Column="2" Height="36" Padding="12,0" Style="{StaticResource Tactile3DBtn}" ToolTip="Open Saved Screenshots Folder"/>
                                         <Button Click="CloseSettings_Click" Content="Done" Grid.Column="4" Height="36" Style="{StaticResource Tactile3DBtn}"/>
                                     </Grid>
-                                </StackPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
                             </Border>
                         </Grid>
                     </Grid>

@@ -2478,7 +2478,47 @@ namespace GreyEmu
             catch { return null; }
         }
 
-        private void RomCard_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) { if (sender is FrameworkElement fe && fe.Tag is RomEntry rom) { SelectRom(rom); SaveLibrary(); if (e.ClickCount == 2) OpenPrepPanel(rom); } }
+        private void RomCard_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (sender is FrameworkElement fe && fe.Tag is RomEntry rom)
+            {
+                SelectRom(rom);
+                SaveLibrary();
+                if (e.ClickCount == 2)
+                {
+                    e.Handled = true;
+                    QuickLaunchRom(rom);
+                }
+            }
+        }
+
+        private void QuickLaunchRom(RomEntry rom)
+        {
+            if (IsAnyGameRunning) return;
+            SelectRom(rom);
+            SaveLibrary();
+
+            string? reqBios = GetRequiredBiosKey(rom.Platform);
+            bool coreReady = IsCoreInstalled(rom.CoreDllName);
+            bool biosReady = reqBios == null || SystemCatalog.IsBiosReady(reqBios, _systemDir);
+            if (!coreReady || !biosReady)
+            {
+                OpenPrepPanel(rom);
+                return;
+            }
+
+            bool usesLibretroStates = rom.Platform != "J2ME" && !IsStandaloneCore(rom.CoreDllName);
+            if (usesLibretroStates) LoadCheatsForRom(rom);
+
+            string? stateToLoad = (usesLibretroStates && _autoSaveEnabled && File.Exists(GetAutoSavePath(rom)))
+                ? GetAutoSavePath(rom)
+                : null;
+            string? launchToast = stateToLoad != null
+                ? "Resumed from Auto-Save"
+                : (rom.Platform == "J2ME" ? $"J2ME • {rom.J2meResolution}" : (IsStandaloneCore(rom.CoreDllName) ? $"{rom.Platform} • {rom.CoreName}" : null));
+
+            LaunchRom(rom, stateToLoad, launchToast);
+        }
         private void SelectRom(RomEntry? rom) { if (_selectedRom != null) _selectedRom.IsSelected = false; _selectedRom = rom; if (_selectedRom != null) _selectedRom.IsSelected = true; UpdateBottomStatusReadout(); }
         private void ContextPlay_Click(object sender, RoutedEventArgs e) { if (sender is MenuItem mi && mi.Tag is RomEntry rom) { SelectRom(rom); SaveLibrary(); OpenPrepPanel(rom); } }
 
@@ -2837,12 +2877,30 @@ namespace GreyEmu
             GamepadStatusText.Foreground = SystemCatalog.CreateBrush(padConnected ? "#30D158" : "#767682");
 
             RefreshCoreStatuses();
+            UpdateAndroidInternetBadge();
             InGameStatesSection.Visibility = _engine.IsRunning ? Visibility.Visible : Visibility.Collapsed;
             SettingsOverlay.Visibility = Visibility.Visible;
             SyncDockedHosts();
         }
 
         private void CloseSettings_Click(object sender, RoutedEventArgs e) => CloseSettingsOverlay();
+
+        private void UpdateAndroidInternetBadge()
+        {
+            if (SettingsAndroidNetBadge == null) return;
+            bool on = AndroidHost.IsInternetEnabled(_runtimeRootDir);
+            SettingsAndroidNetBadge.Text = on ? "ON • Online" : "OFF • No Ads";
+            SettingsAndroidNetBadge.Foreground = SystemCatalog.CreateBrush(on ? "#30D158" : "#FF5449");
+        }
+
+        private async void AndroidInternetToggle_Click(object sender, RoutedEventArgs e)
+        {
+            bool next = !AndroidHost.IsInternetEnabled(_runtimeRootDir);
+            AndroidHost.SaveInternetPreference(_runtimeRootDir, next);
+            UpdateAndroidInternetBadge();
+            ShowToast(next ? "Android Internet ON" : "Android Internet OFF (No Ads)");
+            await AndroidHost.ApplyInternetStateAsync(_runtimeRootDir, next);
+        }
 
         private async void CheckUpdatesBtn_Click(object sender, RoutedEventArgs e)
         {

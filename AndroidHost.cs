@@ -21,6 +21,34 @@ namespace GreyEmu
         public const int EmulatorPort = 5554;
         public static string Serial { get; private set; } = $"emulator-{EmulatorPort}";
 
+        private static readonly string[] BloatPackages =
+        {
+            "com.android.chrome",
+            "com.google.android.youtube",
+            "com.google.android.apps.maps",
+            "com.google.android.apps.messaging",
+            "com.google.android.apps.photos",
+            "com.google.android.gm",
+            "com.google.android.videos",
+            "com.google.android.apps.tachyon",
+            "com.google.android.calendar",
+            "com.google.android.contacts",
+            "com.google.android.apps.docs",
+            "com.google.android.music",
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.feedback",
+            "com.google.android.partnersetup",
+            "com.android.printspooler",
+            "com.google.android.apps.wellbeing",
+            "com.google.android.marvin.talkback",
+            "com.android.dreams.basic",
+            "com.android.wallpaper.livepicker",
+            "com.google.android.setupwizard",
+            "com.android.dialer",
+            "com.android.deskclock",
+            "com.android.gallery3d"
+        };
+
         private const int WHvCapabilityCodeHypervisorPresent = 0;
 
         [DllImport("WinHvPlatform.dll", ExactSpelling = true)]
@@ -46,22 +74,155 @@ namespace GreyEmu
         public static string GetAdbPath(string runtimeRootDir) => Path.Combine(GetSdkRoot(runtimeRootDir), "platform-tools", "adb.exe");
         public static string GetEmulatorExePath(string runtimeRootDir) => Path.Combine(GetSdkRoot(runtimeRootDir), "emulator", "emulator.exe");
         public static string GetAvdDir(string runtimeRootDir) => Path.Combine(GetSdkRoot(runtimeRootDir), "avd", $"{AvdName}.avd");
+        public static string GetScrcpyDir(string runtimeRootDir) => Path.Combine(GetSdkRoot(runtimeRootDir), "scrcpy");
+
+        // ================= ANDROID INTERNET TOGGLE (DEFAULT: OFF = NO ADS + LESS LAG) =================
+
+        private static string GetInternetPrefPath(string runtimeRootDir) =>
+            Path.Combine(GetSdkRoot(runtimeRootDir), "android_internet.flag");
+
+        public static bool IsInternetEnabled(string runtimeRootDir)
+        {
+            try
+            {
+                string p = GetInternetPrefPath(runtimeRootDir);
+                if (!File.Exists(p)) return false; // Default OFF (ad-free & smoother)
+                return File.ReadAllText(p).Trim().Equals("1", StringComparison.Ordinal);
+            }
+            catch { return false; }
+        }
+
+        public static void SaveInternetPreference(string runtimeRootDir, bool enabled)
+        {
+            try
+            {
+                Directory.CreateDirectory(GetSdkRoot(runtimeRootDir));
+                File.WriteAllText(GetInternetPrefPath(runtimeRootDir), enabled ? "1" : "0");
+            }
+            catch { }
+        }
+
+        public static async Task ApplyInternetStateAsync(string runtimeRootDir, bool enabled, CancellationToken ct = default)
+        {
+            SaveInternetPreference(runtimeRootDir, enabled);
+            if (FindQemuProcessId() == 0) return;
+
+            string mode = enabled ? "enable" : "disable";
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "svc", "wifi", mode }, 3000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "svc", "data", mode }, 3000, ct);
+        }
+
+        public static string? FindScrcpyExe(string runtimeRootDir)
+        {
+            string dir = GetScrcpyDir(runtimeRootDir);
+            if (!Directory.Exists(dir)) return null;
+            try
+            {
+                return Directory.EnumerateFiles(dir, "scrcpy.exe", SearchOption.AllDirectories).FirstOrDefault();
+            }
+            catch { return null; }
+        }
+
+        public static async Task<(bool Ok, string? ExePath, string Error)> EnsureScrcpyInstalledAsync(
+            HttpClient http, string runtimeRootDir, Action<string>? onStatus, CancellationToken ct)
+        {
+            string? existing = FindScrcpyExe(runtimeRootDir);
+            if (!string.IsNullOrEmpty(existing))
+                return (true, existing, string.Empty);
+
+            string targetDir = GetScrcpyDir(runtimeRootDir);
+            string tempZip = Path.Combine(Path.GetTempPath(), $"greyemu_scrcpy_{Guid.NewGuid():N}.zip");
+            try
+            {
+                onStatus?.Invoke("Downloading Android display engine...");
+                string? dlUrl = null;
+
+                using (var req = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/Genymobile/scrcpy/releases?per_page=5"))
+                {
+                    req.Headers.Accept.ParseAdd("application/vnd.github+json");
+                    using var resp = await http.SendAsync(req, ct);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                        foreach (var rel in doc.RootElement.EnumerateArray())
+                        {
+                            if (rel.TryGetProperty("draft", out var d) && d.GetBoolean()) continue;
+                            if (!rel.TryGetProperty("assets", out var assets)) continue;
+                            foreach (var asset in assets.EnumerateArray())
+                            {
+                                string name = asset.GetProperty("name").GetString() ?? "";
+                                if (name.StartsWith("scrcpy-win64-", StringComparison.OrdinalIgnoreCase) &&
+                                    name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    dlUrl = asset.GetProperty("browser_download_url").GetString();
+                                    break;
+                                }
+                            }
+                            if (!string.IsNullOrEmpty(dlUrl)) break;
+                        }
+                    }
+                }
+
+                if (string.IsNullOrEmpty(dlUrl))
+                    return (false, null, "Could not find scrcpy Windows release on GitHub.");
+
+                bool ok = await StandaloneHost.DownloadFileWithProgressAsync(
+                    http, dlUrl, tempZip, msg => onStatus?.Invoke(msg), null, "Display engine");
+                if (!ok) return (false, null, "Failed to download Android display engine (scrcpy).");
+
+                onStatus?.Invoke("Setting up display engine...");
+                await Task.Run(() =>
+                {
+                    if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+                    Directory.CreateDirectory(targetDir);
+                    ZipFile.ExtractToDirectory(tempZip, targetDir, overwriteFiles: true);
+                }, ct);
+
+                string? exe = FindScrcpyExe(runtimeRootDir);
+                return !string.IsNullOrEmpty(exe)
+                    ? (true, exe, string.Empty)
+                    : (false, null, "scrcpy.exe not found after extraction.");
+            }
+            catch (Exception ex)
+            {
+                return (false, null, $"scrcpy setup failed: {ex.Message}");
+            }
+            finally
+            {
+                try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+            }
+        }
+
+        // Stable headless renderer (fast Quick Boot + full 32-bit EGL compatibility)
+        public static string ResolveCompatGpuMode(string runtimeRootDir) => "swiftshader_indirect";
+
+        public static void ForceFallbackGpuMode() { }
 
         // ================= QUICK BOOT SNAPSHOT STATE =================
+
+        private static string GetSnapshotTag(string gpuMode) => $"headless_480x848_1536m_v2_{gpuMode}";
 
         private static string GetSnapshotMarkerPath(string runtimeRootDir) =>
             Path.Combine(GetAvdDir(runtimeRootDir), "grey_boot_ok.flag");
 
-        public static bool HasCleanSnapshot(string runtimeRootDir)
+        private static string GetSavingLockPath(string runtimeRootDir) =>
+            Path.Combine(GetAvdDir(runtimeRootDir), "grey_saving.lock");
+
+        public static bool HasCleanSnapshot(string runtimeRootDir, string gpuMode)
         {
-            string avdDir = GetAvdDir(runtimeRootDir);
-            string snapPb = Path.Combine(avdDir, "snapshots", "default_boot", "snapshot.pb");
-            return File.Exists(GetSnapshotMarkerPath(runtimeRootDir)) && File.Exists(snapPb);
+            try
+            {
+                string markerPath = GetSnapshotMarkerPath(runtimeRootDir);
+                string snapPb = Path.Combine(GetAvdDir(runtimeRootDir), "snapshots", "default_boot", "snapshot.pb");
+                if (!File.Exists(markerPath) || !File.Exists(snapPb)) return false;
+                return File.ReadAllText(markerPath).Trim().Equals(GetSnapshotTag(gpuMode), StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
         }
 
-        public static void MarkSnapshotClean(string runtimeRootDir)
+        public static void MarkSnapshotClean(string runtimeRootDir, string gpuMode)
         {
-            try { File.WriteAllText(GetSnapshotMarkerPath(runtimeRootDir), "ok"); } catch { }
+            try { File.WriteAllText(GetSnapshotMarkerPath(runtimeRootDir), GetSnapshotTag(gpuMode)); } catch { }
         }
 
         public static void ClearSnapshotMarker(string runtimeRootDir)
@@ -72,6 +233,27 @@ namespace GreyEmu
                 if (File.Exists(p)) File.Delete(p);
             }
             catch { }
+        }
+
+        private static void WaitForPendingSaveIfAny(string runtimeRootDir)
+        {
+            string lockPath = GetSavingLockPath(runtimeRootDir);
+            if (!File.Exists(lockPath)) return;
+
+            try
+            {
+                var sw = Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < 18000 && File.Exists(lockPath))
+                {
+                    var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(lockPath);
+                    if (age.TotalSeconds > 25) break;
+                    if (FindQemuProcessId() == 0 && sw.ElapsedMilliseconds > 800) break;
+                    Thread.Sleep(200);
+                }
+            }
+            catch { }
+
+            try { if (File.Exists(lockPath)) File.Delete(lockPath); } catch { }
         }
 
         public static bool IsHypervisorEnabled()
@@ -116,20 +298,62 @@ namespace GreyEmu
             psi.Environment["ANDROID_AVD_HOME"] = Path.Combine(sdk, "avd");
         }
 
-        private static void CleanupStaleInstancesAndLocks(string runtimeRootDir)
+        private static bool IsQemuProcessName(string name) =>
+            name.StartsWith("qemu-system", StringComparison.OrdinalIgnoreCase);
+
+        public static uint FindQemuProcessId()
         {
-            foreach (string procName in new[] { "qemu-system-x86_64", "emulator" })
+            try
             {
+                var procs = Process.GetProcesses();
                 try
                 {
-                    foreach (var p in Process.GetProcessesByName(procName))
+                    foreach (var p in procs)
                     {
-                        try { p.Kill(entireProcessTree: true); p.WaitForExit(1500); } catch { }
-                        finally { p.Dispose(); }
+                        try
+                        {
+                            if (IsQemuProcessName(p.ProcessName) && !p.HasExited)
+                                return (uint)p.Id;
+                        }
+                        catch { }
                     }
                 }
-                catch { }
+                finally
+                {
+                    foreach (var p in procs) p.Dispose();
+                }
             }
+            catch { }
+            return 0;
+        }
+
+        public static void CleanupStaleInstancesAndLocks(string runtimeRootDir)
+        {
+            try
+            {
+                var procs = Process.GetProcesses();
+                try
+                {
+                    foreach (var p in procs)
+                    {
+                        try
+                        {
+                            string n = p.ProcessName;
+                            if (IsQemuProcessName(n) || n.Equals("emulator", StringComparison.OrdinalIgnoreCase))
+                            {
+                                p.Kill(entireProcessTree: true);
+                                p.WaitForExit(1500);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                finally
+                {
+                    foreach (var p in procs) p.Dispose();
+                }
+            }
+            catch { }
 
             try
             {
@@ -143,9 +367,13 @@ namespace GreyEmu
             catch { }
         }
 
-        public static void EnsureGamingAvdConfig(string runtimeRootDir)
+        public static void EnsureGamingAvdConfig(string runtimeRootDir, string gpuMode = "swiftshader_indirect", bool cleanupRunning = true)
         {
-            CleanupStaleInstancesAndLocks(runtimeRootDir);
+            if (cleanupRunning)
+            {
+                WaitForPendingSaveIfAny(runtimeRootDir);
+                CleanupStaleInstancesAndLocks(runtimeRootDir);
+            }
             Serial = $"emulator-{EmulatorPort}";
 
             try
@@ -157,16 +385,24 @@ namespace GreyEmu
                     .Where(l => !l.TrimStart().StartsWith("hw.initialOrientation=", StringComparison.OrdinalIgnoreCase))
                     .ToList();
 
+                int cores = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
                 var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
-                    ["hw.ramSize"] = "2048",
-                    ["hw.cpu.ncore"] = "4",
+                    ["hw.ramSize"] = "1536",
+                    ["vm.heapSize"] = "192",
+                    ["hw.cpu.ncore"] = cores.ToString(),
                     ["hw.gpu.enabled"] = "yes",
-                    ["hw.gpu.mode"] = "host",
-                    ["hw.lcd.width"] = "720",
-                    ["hw.lcd.height"] = "1280",
-                    ["hw.lcd.density"] = "320",
+                    ["hw.gpu.mode"] = gpuMode,
+                    ["hw.lcd.width"] = "480",
+                    ["hw.lcd.height"] = "848",
+                    ["hw.lcd.density"] = "240",
                     ["hw.keyboard"] = "yes",
+                    ["hw.audioInput"] = "no",
+                    ["hw.sensors.proximity"] = "no",
+                    ["hw.sensors.magnetic_field"] = "no",
+                    ["hw.gps"] = "no",
+                    ["hw.camera.back"] = "none",
+                    ["hw.camera.front"] = "none",
                     ["disk.dataPartition.size"] = "4096M"
                 };
 
@@ -185,6 +421,67 @@ namespace GreyEmu
                 File.WriteAllLines(cfgPath, lines, new UTF8Encoding(false));
             }
             catch { }
+        }
+
+        // ================= SILENT INSTALL-TIME AUTO-SNAPSHOT (FIRST GAME = 3-8s) =================
+
+        private static async Task WarmupInitialSnapshotAsync(string runtimeRootDir, Action<string> onStatus)
+        {
+            if (!IsHypervisorEnabled()) return;
+            string gpuMode = ResolveCompatGpuMode(runtimeRootDir);
+            if (HasCleanSnapshot(runtimeRootDir, gpuMode)) return;
+
+            string emuExe = GetEmulatorExePath(runtimeRootDir);
+            if (!File.Exists(emuExe)) return;
+
+            onStatus("Optimizing Android for instant launch (~30s)...");
+            EnsureGamingAvdConfig(runtimeRootDir, gpuMode, cleanupRunning: true);
+            await EnsureAdbServerRunningAsync(runtimeRootDir);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = emuExe,
+                WorkingDirectory = Path.GetDirectoryName(emuExe) ?? GetSdkRoot(runtimeRootDir),
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            ApplyPortableEnv(psi, runtimeRootDir);
+            psi.ArgumentList.Add("-avd");
+            psi.ArgumentList.Add(AvdName);
+            psi.ArgumentList.Add("-gpu");
+            psi.ArgumentList.Add(gpuMode);
+            psi.ArgumentList.Add("-feature");
+            psi.ArgumentList.Add("-Vulkan");
+            psi.ArgumentList.Add("-no-window");
+            psi.ArgumentList.Add("-no-audio");
+            psi.ArgumentList.Add("-no-boot-anim");
+            psi.ArgumentList.Add("-no-metrics");
+            psi.ArgumentList.Add("-no-snapshot-load");
+            psi.ArgumentList.Add("-port");
+            psi.ArgumentList.Add(EmulatorPort.ToString());
+
+            using var proc = Process.Start(psi);
+            if (proc == null) return;
+
+            bool booted = await WaitForBootCompletedAsync(
+                runtimeRootDir,
+                proc,
+                () => false,
+                msg => onStatus($"Optimizing Android: {msg}"),
+                CancellationToken.None);
+
+            if (booted)
+            {
+                onStatus("Saving Quick Boot snapshot...");
+                await DisableBackgroundBloatOnceAsync(runtimeRootDir, CancellationToken.None);
+                await ApplyGameOnlySystemUiAsync(runtimeRootDir, CancellationToken.None);
+                await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "am", "kill-all" }, 3000, CancellationToken.None);
+                await Task.Run(() => ShutdownVmGracefully(runtimeRootDir, proc, gpuMode, saveSnapshot: true));
+            }
+            else
+            {
+                CleanupStaleInstancesAndLocks(runtimeRootDir);
+            }
         }
 
         public static async Task<(bool Ok, string Status)> InstallRuntimeAsync(
@@ -309,11 +606,19 @@ namespace GreyEmu
                     await Task.WhenAll(outTask, errTask);
                 }
 
-                EnsureGamingAvdConfig(runtimeRootDir);
+                EnsureGamingAvdConfig(runtimeRootDir, ResolveCompatGpuMode(runtimeRootDir), cleanupRunning: false);
+                await EnsureScrcpyInstalledAsync(http, runtimeRootDir, onStatus, CancellationToken.None);
 
                 bool ready = File.Exists(Path.Combine(sdk, "emulator", "emulator.exe")) &&
                              File.Exists(Path.Combine(sdk, "platform-tools", "adb.exe")) &&
                              Directory.Exists(avdDir);
+
+                if (ready)
+                {
+                    onProgress?.Invoke(null);
+                    await WarmupInitialSnapshotAsync(runtimeRootDir, onStatus);
+                }
+
                 return ready ? (true, "Installed") : (false, "Android Setup Failed");
             }
             catch
@@ -437,14 +742,14 @@ namespace GreyEmu
             string runtimeRootDir, Process emuProc, Func<bool> isCancelled, Action<string>? onStatus, CancellationToken ct)
         {
             var sw = Stopwatch.StartNew();
-            long nextToastMs = 4000;
+            long nextToastMs = 3000;
             string stage = "Starting Android VM";
 
             while (sw.ElapsedMilliseconds < 150000 && !isCancelled() && !ct.IsCancellationRequested)
             {
                 bool exited = false;
                 try { exited = emuProc.HasExited; } catch { exited = true; }
-                if (exited) return false;
+                if (exited && FindQemuProcessId() == 0) return false;
 
                 string state = await ProbeEmulatorStateAsync(runtimeRootDir, ct);
                 if (state == "device")
@@ -453,7 +758,7 @@ namespace GreyEmu
                     var (code, stdout, _) = await RunAdbAsync(
                         runtimeRootDir,
                         new[] { "-s", Serial, "shell", "getprop", "sys.boot_completed" },
-                        4000,
+                        3000,
                         ct);
 
                     if (code == 0 && stdout.Trim() == "1")
@@ -462,7 +767,7 @@ namespace GreyEmu
                         var (pmCode, pmOut, _) = await RunAdbAsync(
                             runtimeRootDir,
                             new[] { "-s", Serial, "shell", "pm", "path", "android" },
-                            5000,
+                            4000,
                             ct);
                         if (pmCode == 0 && pmOut.Contains("package:", StringComparison.OrdinalIgnoreCase))
                             return true;
@@ -470,7 +775,7 @@ namespace GreyEmu
                 }
                 else if (state == "offline")
                 {
-                    stage = "Android connecting (offline)";
+                    stage = "Android connecting";
                 }
                 else
                 {
@@ -481,10 +786,10 @@ namespace GreyEmu
                 {
                     int secs = (int)sw.Elapsed.TotalSeconds;
                     onStatus?.Invoke($"{stage} ({secs}s)...");
-                    nextToastMs = sw.ElapsedMilliseconds + 4000;
+                    nextToastMs = sw.ElapsedMilliseconds + 3000;
                 }
 
-                await Task.Delay(700, ct);
+                await Task.Delay(350, ct);
             }
 
             return false;
@@ -492,10 +797,80 @@ namespace GreyEmu
 
         public static async Task ApplyGameOnlySystemUiAsync(string runtimeRootDir, CancellationToken ct)
         {
-            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "wm", "dismiss-keyguard" }, 5000, ct);
-            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "global", "policy_control", "immersive.full=*" }, 5000, ct);
-            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "system", "accelerometer_rotation", "1" }, 5000, ct);
-            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "global", "heads_up_notifications_enabled", "0" }, 5000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "wm", "dismiss-keyguard" }, 4000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "global", "policy_control", "immersive.full=*" }, 4000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "system", "accelerometer_rotation", "1" }, 4000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "global", "heads_up_notifications_enabled", "0" }, 4000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "global", "window_animation_scale", "0" }, 3000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "global", "transition_animation_scale", "0" }, 3000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "global", "animator_duration_scale", "0" }, 3000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "settings", "put", "global", "activity_manager_constants", "max_cached_processes=4" }, 3000, ct);
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "cmd", "media_session", "volume", "--stream", "3", "--set", "11" }, 2500, ct);
+            await ApplyInternetStateAsync(runtimeRootDir, IsInternetEnabled(runtimeRootDir), ct);
+        }
+
+        public static async Task DisableBackgroundBloatOnceAsync(string runtimeRootDir, CancellationToken ct)
+        {
+            string flagPath = Path.Combine(GetAvdDir(runtimeRootDir), "grey_debloated_v3.flag");
+            if (File.Exists(flagPath)) return;
+
+            foreach (string pkg in BloatPackages)
+            {
+                if (ct.IsCancellationRequested) return;
+                await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "pm", "disable-user", "--user", "0", pkg }, 2500, ct);
+            }
+
+            try { File.WriteAllText(flagPath, "1"); } catch { }
+        }
+
+        // ================= INSTANT PAUSE / RESUME (CLEAN AUDIO DRAIN + RAM TRIM) =================
+
+        public static async Task<bool> TryResumeWarmVmAsync(string runtimeRootDir, Process? vmProc, CancellationToken ct)
+        {
+            bool alive = false;
+            try { if (vmProc != null && !vmProc.HasExited) alive = true; } catch { }
+            if (!alive && FindQemuProcessId() != 0) alive = true;
+            if (!alive) return false;
+
+            await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "emu", "avd", "resume" }, 3000, ct);
+            await Task.Delay(150, ct);
+
+            string state = await ProbeEmulatorStateAsync(runtimeRootDir, ct);
+            if (state != "device") return false;
+
+            var (code, stdout, _) = await RunAdbAsync(
+                runtimeRootDir,
+                new[] { "-s", Serial, "shell", "getprop", "sys.boot_completed" },
+                3000,
+                ct);
+
+            if (code == 0 && stdout.Trim() == "1")
+            {
+                await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "cmd", "media_session", "volume", "--stream", "3", "--set", "11" }, 2500, ct);
+                await ApplyInternetStateAsync(runtimeRootDir, IsInternetEnabled(runtimeRootDir), ct);
+                return true;
+            }
+            return false;
+        }
+
+        public static async Task PauseWarmVmAsync(string runtimeRootDir, string? activePkg)
+        {
+            try
+            {
+                // 1. Force-stop active game and trim cached background apps to free RAM
+                if (!string.IsNullOrWhiteSpace(activePkg))
+                    await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "am", "force-stop", activePkg }, 2500);
+
+                await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "am", "kill-all" }, 2500);
+
+                // 2. Mute Android media stream & let QEMU audio buffer drain cleanly
+                await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "shell", "cmd", "media_session", "volume", "--stream", "3", "--set", "0" }, 2000);
+                await Task.Delay(250);
+
+                // 3. Pause VM (0% CPU, zero glitch audio)
+                await RunAdbAsync(runtimeRootDir, new[] { "-s", Serial, "emu", "avd", "pause" }, 2500);
+            }
+            catch { }
         }
 
         // ================= APK / XAPK INSTALL & GAME LAUNCH =================
@@ -660,101 +1035,182 @@ namespace GreyEmu
             return set;
         }
 
-        // ================= GAME-ONLY WATCHDOG & QUICK-BOOT SHUTDOWN =================
+        // ================= STRICT GAME-ONLY WATCHDOG & SAFE QUICK-BOOT SHUTDOWN =================
 
-        public static async Task<bool> IsOnHomeLauncherAsync(string runtimeRootDir, string gamePackage, CancellationToken ct)
+        public static async Task<bool> IsGameInForegroundAsync(string runtimeRootDir, string gamePackage, CancellationToken ct)
         {
             var (code, stdout, _) = await RunAdbAsync(
                 runtimeRootDir,
                 new[] { "-s", Serial, "shell", "dumpsys", "window" },
                 4000,
                 ct);
-            if (code != 0 || string.IsNullOrWhiteSpace(stdout)) return false;
+            if (code != 0 || string.IsNullOrWhiteSpace(stdout)) return true;
 
-            string focusLine = stdout
-                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                .FirstOrDefault(l => l.Contains("mCurrentFocus", StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
+            var lines = stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            string focusLine = lines.FirstOrDefault(l => l.Contains("mCurrentFocus", StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
+            string appLine = lines.FirstOrDefault(l => l.Contains("mFocusedApp", StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
+            string combined = $"{focusLine} {appLine}";
 
-            if (string.IsNullOrWhiteSpace(focusLine)) return false;
-            if (focusLine.Contains(gamePackage, StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.IsNullOrWhiteSpace(combined) ||
+                (focusLine.Contains("=null", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(appLine)))
+                return true;
 
-            return focusLine.Contains("nexuslauncher", StringComparison.OrdinalIgnoreCase) ||
-                   focusLine.Contains("com.android.launcher", StringComparison.OrdinalIgnoreCase) ||
-                   focusLine.Contains("LauncherActivity", StringComparison.OrdinalIgnoreCase);
+            if (combined.Contains(gamePackage, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (combined.Contains("permissioncontroller", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("packageinstaller", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("com.google.android.gms", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("com.google.android.play.games", StringComparison.OrdinalIgnoreCase) ||
+                combined.Contains("Application Error", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            return false;
         }
 
-        public static void ShutdownGracefully(string runtimeRootDir, Process? proc, uint trackedPid, string? activePkg, bool saveSnapshot)
+        public static void LaunchDetachedShutdown(string runtimeRootDir, string? activePkg, string gpuMode, bool saveSnapshot)
         {
+            string sdk = GetSdkRoot(runtimeRootDir);
+            string avdHome = Path.Combine(sdk, "avd");
+            string avdDir = GetAvdDir(runtimeRootDir);
             string adb = GetAdbPath(runtimeRootDir);
+            string flagPath = GetSnapshotMarkerPath(runtimeRootDir);
+            string savingLock = GetSavingLockPath(runtimeRootDir);
+            string snapDir = Path.Combine(avdDir, "snapshots", "default_boot");
+            string snapPb = Path.Combine(snapDir, "snapshot.pb");
+            string snapTag = GetSnapshotTag(gpuMode);
+            string serial = Serial;
+            static string Esc(string s) => s.Replace("'", "''");
+
             if (saveSnapshot && File.Exists(adb))
             {
-                // Close active game cleanly so Quick Boot snapshot saves an idle OS state
-                if (!string.IsNullOrWhiteSpace(activePkg))
+                try { File.WriteAllText(savingLock, DateTime.UtcNow.Ticks.ToString()); } catch { }
+            }
+
+            string forceStopLine = string.IsNullOrWhiteSpace(activePkg)
+                ? string.Empty
+                : $"& '{Esc(adb)}' -s '{Esc(serial)}' shell am force-stop '{Esc(activePkg)}' 2>$null | Out-Null";
+
+            string script = saveSnapshot && File.Exists(adb)
+                ? $@"
+try {{
+    $env:ANDROID_HOME = '{Esc(sdk)}'
+    $env:ANDROID_SDK_ROOT = '{Esc(sdk)}'
+    $env:ANDROID_AVD_HOME = '{Esc(avdHome)}'
+    Start-Sleep -Milliseconds 400
+    $beforeTicks = if (Test-Path '{Esc(snapPb)}') {{ (Get-Item '{Esc(snapPb)}').LastWriteTimeUtc.Ticks }} else {{ 0 }}
+    & '{Esc(adb)}' -s '{Esc(serial)}' emu avd resume 2>$null | Out-Null
+    Start-Sleep -Milliseconds 250
+    {forceStopLine}
+    & '{Esc(adb)}' -s '{Esc(serial)}' shell am kill-all 2>$null | Out-Null
+    & '{Esc(adb)}' -s '{Esc(serial)}' emu kill 2>$null | Out-Null
+    $done = $false
+    for ($i = 0; $i -lt 100; $i++) {{
+        if (-not (Get-Process -Name 'qemu-system*' -ErrorAction SilentlyContinue)) {{ $done = $true; break }}
+        Start-Sleep -Milliseconds 200
+    }}
+    $afterTicks = if (Test-Path '{Esc(snapPb)}') {{ (Get-Item '{Esc(snapPb)}').LastWriteTimeUtc.Ticks }} else {{ 0 }}
+    if ($done -and $afterTicks -gt $beforeTicks) {{
+        [IO.File]::WriteAllText('{Esc(flagPath)}', '{Esc(snapTag)}')
+    }} else {{
+        Get-Process -Name 'qemu-system*','emulator' -ErrorAction SilentlyContinue | Stop-Process -Force
+        Remove-Item '{Esc(snapDir)}','{Esc(flagPath)}','{Esc(avdDir)}\*.lock' -Recurse -Force -ErrorAction SilentlyContinue
+    }}
+}} finally {{
+    Remove-Item '{Esc(savingLock)}' -Force -ErrorAction SilentlyContinue
+}}
+"
+                : $@"
+Get-Process -Name 'qemu-system*','emulator' -ErrorAction SilentlyContinue | Stop-Process -Force
+Remove-Item '{Esc(savingLock)}','{Esc(avdDir)}\*.lock' -Recurse -Force -ErrorAction SilentlyContinue
+";
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                psi.ArgumentList.Add("-NoProfile");
+                psi.ArgumentList.Add("-WindowStyle");
+                psi.ArgumentList.Add("Hidden");
+                psi.ArgumentList.Add("-EncodedCommand");
+                psi.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+                using var _ = Process.Start(psi);
+            }
+            catch
+            {
+                try { if (File.Exists(savingLock)) File.Delete(savingLock); } catch { }
+                CleanupStaleInstancesAndLocks(runtimeRootDir);
+            }
+        }
+
+        public static void ShutdownVmGracefully(string runtimeRootDir, Process? vmProc, string gpuMode, bool saveSnapshot)
+        {
+            string adb = GetAdbPath(runtimeRootDir);
+            string snapPb = Path.Combine(GetAvdDir(runtimeRootDir), "snapshots", "default_boot", "snapshot.pb");
+            bool exitedCleanly = false;
+
+            if (saveSnapshot && File.Exists(adb))
+            {
+                long beforeTicks = File.Exists(snapPb) ? File.GetLastWriteTimeUtc(snapPb).Ticks : 0;
+
+                void RunQuickAdb(params string[] args)
                 {
                     try
                     {
-                        var stopPsi = new ProcessStartInfo
+                        var psi = new ProcessStartInfo
                         {
                             FileName = adb,
                             WorkingDirectory = Path.GetDirectoryName(adb) ?? GetSdkRoot(runtimeRootDir),
                             UseShellExecute = false,
                             CreateNoWindow = true
                         };
-                        ApplyPortableEnv(stopPsi, runtimeRootDir);
-                        stopPsi.ArgumentList.Add("-s");
-                        stopPsi.ArgumentList.Add(Serial);
-                        stopPsi.ArgumentList.Add("shell");
-                        stopPsi.ArgumentList.Add("am");
-                        stopPsi.ArgumentList.Add("force-stop");
-                        stopPsi.ArgumentList.Add(activePkg);
-                        using var sp = Process.Start(stopPsi);
-                        sp?.WaitForExit(800);
+                        ApplyPortableEnv(psi, runtimeRootDir);
+                        foreach (string a in args) psi.ArgumentList.Add(a);
+                        using var p = Process.Start(psi);
+                        p?.WaitForExit(1500);
                     }
                     catch { }
                 }
 
-                // Trigger graceful emulator exit (saves Quick Boot default_boot snapshot in ~0.5s)
-                try
-                {
-                    var killPsi = new ProcessStartInfo
-                    {
-                        FileName = adb,
-                        WorkingDirectory = Path.GetDirectoryName(adb) ?? GetSdkRoot(runtimeRootDir),
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    };
-                    ApplyPortableEnv(killPsi, runtimeRootDir);
-                    killPsi.ArgumentList.Add("-s");
-                    killPsi.ArgumentList.Add(Serial);
-                    killPsi.ArgumentList.Add("emu");
-                    killPsi.ArgumentList.Add("kill");
-                    using var kp = Process.Start(killPsi);
-                    kp?.WaitForExit(1500);
-                }
-                catch { }
+                RunQuickAdb("-s", Serial, "emu", "avd", "resume");
+                Thread.Sleep(250);
+                RunQuickAdb("-s", Serial, "emu", "kill");
 
                 var sw = Stopwatch.StartNew();
-                while (sw.ElapsedMilliseconds < 2500)
+                while (sw.ElapsedMilliseconds < 18000)
                 {
-                    bool alive = false;
-                    try { if (proc != null && !proc.HasExited) alive = true; } catch { }
-                    if (!alive && trackedPid != 0)
+                    bool alive = FindQemuProcessId() != 0;
+                    if (!alive)
                     {
-                        try { using var tp = Process.GetProcessById((int)trackedPid); if (!tp.HasExited) alive = true; } catch { }
+                        try { if (vmProc != null && !vmProc.HasExited) alive = true; } catch { }
                     }
-                    if (!alive) return;
-                    Thread.Sleep(80);
+                    if (!alive)
+                    {
+                        exitedCleanly = true;
+                        break;
+                    }
+                    Thread.Sleep(150);
                 }
+
+                long afterTicks = File.Exists(snapPb) ? File.GetLastWriteTimeUtc(snapPb).Ticks : 0;
+                if (exitedCleanly && afterTicks > beforeTicks)
+                {
+                    MarkSnapshotClean(runtimeRootDir, gpuMode);
+                    return;
+                }
+
+                ClearSnapshotMarker(runtimeRootDir);
             }
 
-            if (trackedPid != 0 && trackedPid != (uint)Environment.ProcessId)
+            if (vmProc != null)
             {
-                try { using var p = Process.GetProcessById((int)trackedPid); p.Kill(entireProcessTree: true); } catch { }
+                try { if (!vmProc.HasExited) vmProc.Kill(entireProcessTree: true); } catch { }
             }
-            if (proc != null)
-            {
-                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-            }
+            CleanupStaleInstancesAndLocks(runtimeRootDir);
         }
 
         // ================= INSTALL CACHE =================
