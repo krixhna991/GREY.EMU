@@ -183,7 +183,6 @@ namespace GreyEmu
         // ================= CONSTANTS & FIELDS =================
 
         private const string BuildbotBaseUrl = "https://buildbot.libretro.com/nightly/windows/x86_64/latest/";
-        private const string FreeJ2meReleasesApi = "https://api.github.com/repos/TASEmulators/freej2me-plus/releases?per_page=5";
         private const string AdoptiumJre17Url = "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse";
 
         private static readonly HttpClient _http = CreateHttpClient(TimeSpan.FromSeconds(12));
@@ -291,7 +290,6 @@ namespace GreyEmu
             });
 
             _standaloneHost = new StandaloneHost(this, GameViewportGrid, IsAnyModalOverlayOpen);
-            _standaloneHost.StatusChanged += msg => ShowToast(msg);
             _standaloneHost.Exited += () => Dispatcher.InvokeAsync(() =>
             {
                 if (_activeRom != null && IsStandaloneCore(_activeRom.CoreDllName))
@@ -809,10 +807,10 @@ namespace GreyEmu
             _allKeyRows.Add(new KeyBindingRow { ActionId = "Start", Category = "Console", Label = "Start / Run", CoresHint = "All Consoles • PS1/PS2 Start • Arcade Start • PCE Run" });
             _allKeyRows.Add(new KeyBindingRow { ActionId = "Select", Category = "Console", Label = "Select / Coin", CoresHint = "NES, SNES, GBA, GB/GBC, NDS, PS1/PS2 Select • Arcade Insert Coin" });
 
-            _allKeyRows.Add(new KeyBindingRow { ActionId = "L2", Category = "PS1/PS2", Label = "L2 Trigger", CoresHint = "PlayStation 1 & PlayStation 2 (Coming Soon)" });
-            _allKeyRows.Add(new KeyBindingRow { ActionId = "R2", Category = "PS1/PS2", Label = "R2 Trigger", CoresHint = "PlayStation 1 & PlayStation 2 (Coming Soon)" });
-            _allKeyRows.Add(new KeyBindingRow { ActionId = "L3", Category = "PS1/PS2", Label = "L3 (Left Stick Click)", CoresHint = "PlayStation 1 DualShock & PlayStation 2 (Coming Soon)" });
-            _allKeyRows.Add(new KeyBindingRow { ActionId = "R3", Category = "PS1/PS2", Label = "R3 (Right Stick Click)", CoresHint = "PlayStation 1 DualShock & PlayStation 2 (Coming Soon)" });
+            _allKeyRows.Add(new KeyBindingRow { ActionId = "L2", Category = "PS1/PS2", Label = "L2 Trigger", CoresHint = "PlayStation 1 & PlayStation 2" });
+            _allKeyRows.Add(new KeyBindingRow { ActionId = "R2", Category = "PS1/PS2", Label = "R2 Trigger", CoresHint = "PlayStation 1 & PlayStation 2" });
+            _allKeyRows.Add(new KeyBindingRow { ActionId = "L3", Category = "PS1/PS2", Label = "L3 (Left Stick Click)", CoresHint = "PlayStation 1 DualShock & PlayStation 2" });
+            _allKeyRows.Add(new KeyBindingRow { ActionId = "R3", Category = "PS1/PS2", Label = "R3 (Right Stick Click)", CoresHint = "PlayStation 1 DualShock & PlayStation 2" });
             _allKeyRows.Add(new KeyBindingRow { ActionId = "RStickUp", Category = "PS1/PS2", Label = "Right Analog Up", CoresHint = "PS1 DualShock & PS2 Camera / Aim Up" });
             _allKeyRows.Add(new KeyBindingRow { ActionId = "RStickDown", Category = "PS1/PS2", Label = "Right Analog Down", CoresHint = "PS1 DualShock & PS2 Camera / Aim Down" });
             _allKeyRows.Add(new KeyBindingRow { ActionId = "RStickLeft", Category = "PS1/PS2", Label = "Right Analog Left", CoresHint = "PS1 DualShock & PS2 Camera / Aim Left" });
@@ -1601,26 +1599,14 @@ namespace GreyEmu
 
             try
             {
-                using var doc = JsonDocument.Parse(await _coreHttp.GetStringAsync(FreeJ2meReleasesApi));
-                string? jarAssetUrl = null;
-                bool jarAssetIsZip = true;
-
-                foreach (var rel in doc.RootElement.EnumerateArray())
-                {
-                    if (!rel.TryGetProperty("assets", out var assets)) continue;
-                    foreach (var asset in assets.EnumerateArray())
-                    {
-                        string name = asset.GetProperty("name").GetString() ?? "";
-                        string dl = asset.GetProperty("browser_download_url").GetString() ?? "";
-                        if (name.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && !name.EndsWith("-lr.jar", StringComparison.OrdinalIgnoreCase) && !name.EndsWith("-sdl.jar", StringComparison.OrdinalIgnoreCase))
-                        { jarAssetUrl = dl; jarAssetIsZip = false; break; }
-                        if (jarAssetUrl == null && name.Contains("freej2me", StringComparison.OrdinalIgnoreCase) && !name.Contains("libretro", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                        { jarAssetUrl = dl; jarAssetIsZip = true; }
-                    }
-                    if (jarAssetUrl != null) break;
-                }
+                var (assetName, jarAssetUrl) = await StandaloneHost.ResolveLatestGitHubAssetAsync(
+                    new[] { "TASEmulators/freej2me-plus" },
+                    n => (n.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) && !n.EndsWith("-lr.jar", StringComparison.OrdinalIgnoreCase) && !n.EndsWith("-sdl.jar", StringComparison.OrdinalIgnoreCase)) ||
+                         (n.Contains("freej2me", StringComparison.OrdinalIgnoreCase) && !n.Contains("libretro", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)),
+                    n => n.EndsWith(".jar", StringComparison.OrdinalIgnoreCase));
 
                 if (string.IsNullOrEmpty(jarAssetUrl)) { item.CustomStatus = "Release Not Found"; return false; }
+                bool jarAssetIsZip = !(assetName?.EndsWith(".jar", StringComparison.OrdinalIgnoreCase) ?? false);
 
                 string targetJarPath = Path.Combine(_systemDir, "freej2me_plus.jar");
                 string downloadDest = jarAssetIsZip ? tempJarZip : targetJarPath;
@@ -1779,6 +1765,7 @@ namespace GreyEmu
                 foreach (var item in data.Roms)
                 {
                     if (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath)) continue;
+                    if (item.Platform.Equals("Android", StringComparison.OrdinalIgnoreCase) || item.CoreDllName.Equals("android_standalone", StringComparison.OrdinalIgnoreCase)) continue;
                     if (_allRoms.Any(r => r.FilePath.Equals(item.FilePath, StringComparison.OrdinalIgnoreCase))) continue;
 
                     var fb = ResolvePlatformPreset(Path.GetExtension(item.FilePath).ToLowerInvariant(), item.FilePath);
@@ -2013,7 +2000,7 @@ namespace GreyEmu
                 {
                     string key = rom.Platform == "PS2" ? "ps2" : (rom.Platform == "Xbox" ? "xbox" : "symbian");
                     bool ready = SystemCatalog.IsBiosReady(key, _systemDir);
-                    StandalonePrepSysTitleText.Text = rom.Platform == "PS2" ? "PlayStation 2 (Coming Soon) BIOS" : (rom.Platform == "Xbox" ? "XBOX BIOS & HDD FILES" : "SYMBIAN / N-GAGE FIRMWARE");
+                    StandalonePrepSysTitleText.Text = rom.Platform == "PS2" ? "PLAYSTATION 2 BIOS" : (rom.Platform == "Xbox" ? "XBOX BIOS & HDD FILES" : "SYMBIAN / N-GAGE FIRMWARE");
                     StandalonePrepSysStatusText.Text = rom.Platform == "PS2"
                         ? (ready ? "PS2 BIOS Ready ✓" : "Import PS2 BIOS (.bin / .rom0)")
                         : (rom.Platform == "Xbox" ? SystemCatalog.GetXboxMissingSummary(_xemuSystemDir) : (ready ? "Firmware Ready ✓" : "Import ROM / RPKG or setup in EKA2L1"));
@@ -2426,7 +2413,7 @@ namespace GreyEmu
                 ".d64" or ".t64" or ".prg" or ".crt" or ".tap" => "C64",
                 ".adf" or ".lha" or ".hdf" or ".adz" or ".dms" => "Amiga",
                 ".jar" => "J2ME",
-                ".swf" => "Flash", ".apk" or ".xapk" => "Android",
+                ".swf" => "Flash",
                 ".sis" or ".sisx" or ".n-gage" => "Symbian",
                 _ => "Arcade"
             };
@@ -2877,7 +2864,6 @@ namespace GreyEmu
             GamepadStatusText.Foreground = SystemCatalog.CreateBrush(padConnected ? "#30D158" : "#767682");
 
             RefreshCoreStatuses();
-            UpdateAndroidInternetBadge();
             InGameStatesSection.Visibility = _engine.IsRunning ? Visibility.Visible : Visibility.Collapsed;
             SettingsOverlay.Visibility = Visibility.Visible;
             SyncDockedHosts();
@@ -2885,22 +2871,6 @@ namespace GreyEmu
 
         private void CloseSettings_Click(object sender, RoutedEventArgs e) => CloseSettingsOverlay();
 
-        private void UpdateAndroidInternetBadge()
-        {
-            if (SettingsAndroidNetBadge == null) return;
-            bool on = AndroidHost.IsInternetEnabled(_runtimeRootDir);
-            SettingsAndroidNetBadge.Text = on ? "ON • Online" : "OFF • No Ads";
-            SettingsAndroidNetBadge.Foreground = SystemCatalog.CreateBrush(on ? "#30D158" : "#FF5449");
-        }
-
-        private async void AndroidInternetToggle_Click(object sender, RoutedEventArgs e)
-        {
-            bool next = !AndroidHost.IsInternetEnabled(_runtimeRootDir);
-            AndroidHost.SaveInternetPreference(_runtimeRootDir, next);
-            UpdateAndroidInternetBadge();
-            ShowToast(next ? "Android Internet ON" : "Android Internet OFF (No Ads)");
-            await AndroidHost.ApplyInternetStateAsync(_runtimeRootDir, next);
-        }
 
         private async void CheckUpdatesBtn_Click(object sender, RoutedEventArgs e)
         {

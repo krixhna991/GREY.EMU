@@ -16,9 +16,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Interop;
-using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -27,7 +25,8 @@ namespace GreyEmu
 {
     /// <summary>
     /// Unified borderless GPU docking host + resilient IPv4-first resumable downloader
-    /// for all standalone engines: xemu, Xenia Canary, PCSX2, PPSSPP, Dolphin, RMG, Flycast, Azahar, Ruffle, EKA2L1, Android (Headless + scrcpy).
+    /// with zero-rate-limit GitHub Releases web fallback for all standalone engines:
+    /// xemu, Xenia Canary, PCSX2, PPSSPP, Dolphin, RMG, Flycast, Azahar, Ruffle, EKA2L1.
     /// </summary>
     public sealed class StandaloneHost : IDisposable
     {
@@ -35,9 +34,9 @@ namespace GreyEmu
 
         private const string BrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
         private const string SevenZipStandaloneUrl = "https://www.7-zip.org/a/7zr.exe";
-        private const string ScrcpyWindowTitle = "GREY_ANDROID_VIEW";
 
-        private static readonly HttpClient _fastDlHttp = CreateFastDownloadClient();
+        private static readonly HttpClient _fastDlHttp = CreateIpv4Client(TimeSpan.FromMinutes(15), DecompressionMethods.None, "GreyEmu/2.1");
+        private static readonly HttpClient _apiHttp = CreateIpv4Client(TimeSpan.FromSeconds(15), DecompressionMethods.All, BrowserUserAgent);
 
         private const int GWL_STYLE = -16, GWL_EXSTYLE = -20, GWLP_HWNDPARENT = -8;
         private const long WS_CAPTION = 0x00C00000L, WS_THICKFRAME = 0x00040000L, WS_MINIMIZEBOX = 0x00020000L;
@@ -45,7 +44,7 @@ namespace GreyEmu
         private const long WS_DLGFRAME = 0x00400000L, WS_POPUP = 0x80000000L;
         private const long WS_EX_APPWINDOW = 0x00040000L, WS_EX_TOOLWINDOW = 0x00000080L, WS_EX_WINDOWEDGE = 0x00000100L;
         private const long WS_EX_CLIENTEDGE = 0x00000200L, WS_EX_DLGMODALFRAME = 0x00000001L, WS_EX_STATICEDGE = 0x00020000L;
-        private const uint SWP_NOSIZE = 0x0001, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020, SWP_ASYNCWINDOWPOS = 0x4000;
+        private const uint SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020, SWP_ASYNCWINDOWPOS = 0x4000;
         private const int SW_HIDE = 0, SW_SHOW = 5, SW_SHOWNA = 8;
         private const int SRCCOPY = 0x00CC0020;
 
@@ -89,27 +88,12 @@ namespace GreyEmu
         private uint _trackedPid;
         private bool _hidden;
         private volatile bool _isActive;
-        private volatile bool _androidBooting;
-
-        // Sleek dark-grey viewport backdrop while Android is docked (eliminates scrcpy border click-blinking!)
-        private Brush? _savedViewportBackground;
-        private bool _viewportBackgroundOverridden;
-
-        // Warm headless Android VM kept paused between games (0% CPU -> 1-3s next launch!)
-        private Process? _androidVmProcess;
-        private string _warmAndroidRuntimeRoot = string.Empty;
-        private string _warmAndroidGpuMode = "angle_indirect";
-        private bool _warmAndroidBooted;
-        private string? _activeAndroidPkg;
-        private Task _androidPauseTask = Task.CompletedTask;
-        private CancellationTokenSource? _androidCts;
 
         private int _launchToken;
         private float _volume = 0.85f;
         private bool _muted;
 
         public event Action? Exited;
-        public event Action<string>? StatusChanged;
         public bool IsRunning => _isActive;
         public string ActiveCoreId { get; private set; } = string.Empty;
 
@@ -125,62 +109,14 @@ namespace GreyEmu
             _syncTimer.Tick += (_, _) => OnSyncTick();
         }
 
-        private void SetAndroidBackdropOnUi(bool active)
-        {
-            if (!_owner.Dispatcher.CheckAccess())
-            {
-                _ = _owner.Dispatcher.BeginInvoke(() => SetAndroidBackdropOnUi(active));
-                return;
-            }
-
-            try
-            {
-                if (active)
-                {
-                    if (!_viewportBackgroundOverridden)
-                    {
-                        _savedViewportBackground = _viewport switch
-                        {
-                            Border b => b.Background,
-                            Panel p => p.Background,
-                            Control c => c.Background,
-                            _ => null
-                        };
-                        _viewportBackgroundOverridden = true;
-                    }
-
-                    var grey = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
-                    grey.Freeze();
-                    switch (_viewport)
-                    {
-                        case Border b: b.Background = grey; break;
-                        case Panel p: p.Background = grey; break;
-                        case Control c: c.Background = grey; break;
-                    }
-                }
-                else if (_viewportBackgroundOverridden)
-                {
-                    _viewportBackgroundOverridden = false;
-                    switch (_viewport)
-                    {
-                        case Border b: b.Background = _savedViewportBackground; break;
-                        case Panel p: p.Background = _savedViewportBackground; break;
-                        case Control c: c.Background = _savedViewportBackground; break;
-                    }
-                    _savedViewportBackground = null;
-                }
-            }
-            catch { }
-        }
-
-        private static HttpClient CreateFastDownloadClient()
+        private static HttpClient CreateIpv4Client(TimeSpan timeout, DecompressionMethods decompression, string userAgent)
         {
             var handler = new SocketsHttpHandler
             {
                 MaxConnectionsPerServer = 8,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(2),
                 ConnectTimeout = TimeSpan.FromSeconds(12),
-                AutomaticDecompression = DecompressionMethods.None,
+                AutomaticDecompression = decompression,
                 ConnectCallback = async (context, ct) =>
                 {
                     var addrs = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, ct);
@@ -189,12 +125,15 @@ namespace GreyEmu
                         .ToArray();
 
                     Exception? lastEx = null;
+                    int perIpSecs = ordered.Length > 1 ? 5 : 10;
                     foreach (var ip in ordered)
                     {
                         var sock = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
                         try
                         {
-                            await sock.ConnectAsync(ip, context.DnsEndPoint.Port, ct);
+                            using var ipCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            ipCts.CancelAfter(TimeSpan.FromSeconds(perIpSecs));
+                            await sock.ConnectAsync(ip, context.DnsEndPoint.Port, ipCts.Token);
                             return new NetworkStream(sock, ownsSocket: true);
                         }
                         catch (Exception ex)
@@ -206,8 +145,8 @@ namespace GreyEmu
                     throw lastEx ?? new SocketException();
                 }
             };
-            var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("GreyEmu/2.0");
+            var client = new HttpClient(handler) { Timeout = timeout };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
             return client;
         }
 
@@ -225,20 +164,11 @@ namespace GreyEmu
             "azahar_standalone" => Path.Combine(runtimeRootDir, "azahar"),
             "ruffle_standalone" => Path.Combine(runtimeRootDir, "ruffle"),
             "eka2l1_standalone" => Path.Combine(runtimeRootDir, "eka2l1"),
-            "android_standalone" => Path.Combine(runtimeRootDir, "android"),
             _ => Path.Combine(runtimeRootDir, coreId)
         };
 
         public static string? FindEngineExe(string runtimeRootDir, string coreId)
         {
-            if (coreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase))
-            {
-                string emu = AndroidHost.GetEmulatorExePath(runtimeRootDir);
-                string adb = AndroidHost.GetAdbPath(runtimeRootDir);
-                string avd = AndroidHost.GetAvdDir(runtimeRootDir);
-                return (File.Exists(emu) && File.Exists(adb) && Directory.Exists(avd)) ? emu : null;
-            }
-
             string dir = GetEngineDir(runtimeRootDir, coreId);
             if (!Directory.Exists(dir)) return null;
 
@@ -284,6 +214,185 @@ namespace GreyEmu
         {
             string dir = GetEngineDir(runtimeRootDir, coreId);
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+
+        // ================= ZERO-RATE-LIMIT GITHUB RELEASES RESOLVER =================
+
+        public static async Task<(string? Name, string? DownloadUrl)> ResolveLatestGitHubAssetAsync(
+            string[] repos,
+            Func<string, bool> predicate,
+            Func<string, bool>? preferredPredicate = null)
+        {
+            foreach (string repo in repos)
+            {
+                // 1. Fast GitHub API check (IPv4-first, 12s timeout)
+                var apiMatch = await TryResolveViaGitHubApiAsync(repo, predicate, preferredPredicate);
+                if (!string.IsNullOrEmpty(apiMatch.DownloadUrl))
+                    return apiMatch;
+
+                // 2. Zero-rate-limit Web fallback (works even if api.github.com returns 403)
+                var webMatch = await TryResolveViaGitHubWebAsync(repo, predicate, preferredPredicate);
+                if (!string.IsNullOrEmpty(webMatch.DownloadUrl))
+                    return webMatch;
+            }
+
+            return (null, null);
+        }
+
+        private static async Task<(string? Name, string? DownloadUrl)> TryResolveViaGitHubApiAsync(
+            string repo,
+            Func<string, bool> predicate,
+            Func<string, bool>? preferredPredicate)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{repo}/releases?per_page=10");
+                req.Headers.Accept.ParseAdd("application/vnd.github+json");
+                using var resp = await _apiHttp.SendAsync(req, cts.Token);
+                if (!resp.IsSuccessStatusCode) return (null, null);
+
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token));
+                foreach (var rel in doc.RootElement.EnumerateArray())
+                {
+                    if (rel.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean()) continue;
+                    if (!rel.TryGetProperty("assets", out var assets)) continue;
+
+                    string? bestName = null, bestUrl = null;
+                    foreach (var asset in assets.EnumerateArray())
+                    {
+                        string name = asset.GetProperty("name").GetString() ?? "";
+                        string dl = asset.GetProperty("browser_download_url").GetString() ?? "";
+                        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(dl) || !predicate(name)) continue;
+
+                        if (preferredPredicate != null && preferredPredicate(name))
+                            return (name, dl);
+
+                        bestName ??= name;
+                        bestUrl ??= dl;
+                    }
+                    if (!string.IsNullOrEmpty(bestUrl))
+                        return (bestName, bestUrl);
+                }
+            }
+            catch { }
+            return (null, null);
+        }
+
+        private static (string? Name, string? DownloadUrl) PickAssetFromDownloadLinks(
+            string html,
+            string escapedRepo,
+            Func<string, bool> predicate,
+            Func<string, bool>? preferredPredicate)
+        {
+            string? bestName = null, bestUrl = null;
+            var matches = Regex.Matches(
+                html,
+                $@"href=""(/{escapedRepo}/releases/download/[^""<>]+)""",
+                RegexOptions.IgnoreCase);
+
+            foreach (Match m in matches)
+            {
+                string relPath = WebUtility.HtmlDecode(m.Groups[1].Value);
+                int slash = relPath.LastIndexOf('/');
+                if (slash < 0 || slash >= relPath.Length - 1) continue;
+
+                string fileName = Uri.UnescapeDataString(relPath[(slash + 1)..]);
+                if (!predicate(fileName)) continue;
+
+                string fullUrl = "https://github.com" + relPath;
+                if (preferredPredicate != null && preferredPredicate(fileName))
+                    return (fileName, fullUrl);
+
+                bestName ??= fileName;
+                bestUrl ??= fullUrl;
+            }
+
+            return (bestName, bestUrl);
+        }
+
+        private static async Task<(string? Name, string? DownloadUrl)> TryResolveViaGitHubWebAsync(
+            string repo,
+            Func<string, bool> predicate,
+            Func<string, bool>? preferredPredicate)
+        {
+            try
+            {
+                string escapedRepo = Regex.Escape(repo);
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(14));
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"https://github.com/{repo}/releases");
+                req.Headers.Accept.ParseAdd("text/html");
+                using var resp = await _apiHttp.SendAsync(req, cts.Token);
+                if (!resp.IsSuccessStatusCode) return (null, null);
+
+                string html = await resp.Content.ReadAsStringAsync(cts.Token);
+
+                // Direct download links if already rendered inline
+                var direct = PickAssetFromDownloadLinks(html, escapedRepo, predicate, preferredPredicate);
+                if (!string.IsNullOrEmpty(direct.DownloadUrl))
+                    return direct;
+
+                // Collect expanded_assets fragment URLs from releases page (handles both stable & pre-releases)
+                var fragmentUrls = new List<string>();
+                foreach (Match m in Regex.Matches(html, $@"(?:src|href)=""(?:https://github\.com)?(/{escapedRepo}/releases/expanded_assets/[^""<>]+)""", RegexOptions.IgnoreCase))
+                {
+                    string u = "https://github.com" + WebUtility.HtmlDecode(m.Groups[1].Value);
+                    if (!fragmentUrls.Contains(u, StringComparer.OrdinalIgnoreCase))
+                        fragmentUrls.Add(u);
+                }
+
+                if (fragmentUrls.Count == 0)
+                {
+                    foreach (Match m in Regex.Matches(html, $@"href=""/{escapedRepo}/releases/tag/([^""<>/?#]+)""", RegexOptions.IgnoreCase))
+                    {
+                        string tag = WebUtility.HtmlDecode(m.Groups[1].Value);
+                        string u = $"https://github.com/{repo}/releases/expanded_assets/{tag}";
+                        if (!fragmentUrls.Contains(u, StringComparer.OrdinalIgnoreCase))
+                            fragmentUrls.Add(u);
+                    }
+                }
+
+                foreach (string fragUrl in fragmentUrls.Take(5))
+                {
+                    try
+                    {
+                        using var fCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                        using var fReq = new HttpRequestMessage(HttpMethod.Get, fragUrl);
+                        fReq.Headers.Accept.ParseAdd("text/html");
+                        using var fResp = await _apiHttp.SendAsync(fReq, fCts.Token);
+                        if (!fResp.IsSuccessStatusCode) continue;
+
+                        string fragHtml = await fResp.Content.ReadAsStringAsync(fCts.Token);
+                        var match = PickAssetFromDownloadLinks(fragHtml, escapedRepo, predicate, preferredPredicate);
+                        if (!string.IsNullOrEmpty(match.DownloadUrl))
+                            return match;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return (null, null);
+        }
+
+        private static async Task<string?> ResolvePpssppOfficialUrlAsync()
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                using var req = new HttpRequestMessage(HttpMethod.Get, "https://www.ppsspp.org/download/");
+                using var resp = await _apiHttp.SendAsync(req, cts.Token);
+                if (!resp.IsSuccessStatusCode) return null;
+
+                string html = await resp.Content.ReadAsStringAsync(cts.Token);
+                var m = Regex.Match(html, @"(?:https://www\.ppsspp\.org)?/files/[^\s""'<>]+?PPSSPPWindows\.zip", RegexOptions.IgnoreCase);
+                if (m.Success)
+                {
+                    string u = WebUtility.HtmlDecode(m.Value);
+                    return u.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? u : "https://www.ppsspp.org" + u;
+                }
+            }
+            catch { }
+            return null;
         }
 
         // ================= RESILIENT RESUMABLE DOWNLOADER =================
@@ -416,7 +525,7 @@ namespace GreyEmu
                     long offset = start;
                     byte[] buffer = new byte[65536];
 
-                    for (int attempt = 0; attempt < 5 && offset <= end; attempt++)
+                    for (int attempt = 0; attempt < 3 && offset <= end; attempt++)
                     {
                         abortCts.Token.ThrowIfCancellationRequested();
                         try
@@ -454,7 +563,7 @@ namespace GreyEmu
                             if (offset > end) return;
                         }
                         catch (RangeNotSupportedException) { throw; }
-                        catch when (attempt < 4 && !abortCts.IsCancellationRequested)
+                        catch when (attempt < 2 && !abortCts.IsCancellationRequested)
                         {
                             await Task.Delay(400 * (attempt + 1), abortCts.Token);
                         }
@@ -511,7 +620,7 @@ namespace GreyEmu
             }
 
             byte[] buffer = new byte[65536];
-            const int maxResumes = 3;
+            const int maxResumes = 6;
 
             for (int attempt = 0; attempt < maxResumes; attempt++)
             {
@@ -541,9 +650,10 @@ namespace GreyEmu
                     {
                         if ((int)resp.StatusCode is 429 or >= 500)
                         {
-                            await Task.Delay(1500 * Math.Min(attempt + 1, 4));
+                            await Task.Delay(1200 * Math.Min(attempt + 1, 3));
                             continue;
                         }
+                        try { File.Delete(partPath); } catch { }
                         return false;
                     }
 
@@ -586,7 +696,7 @@ namespace GreyEmu
 
                         while (true)
                         {
-                            using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                            using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
                             int bytesRead = await netStream.ReadAsync(buffer.AsMemory(0, buffer.Length), readCts.Token);
                             if (bytesRead <= 0) break;
 
@@ -647,7 +757,7 @@ namespace GreyEmu
                     {
                         onStatus($"Reconnecting ({attempt + 1})...");
                     }
-                    await Task.Delay(1000 * Math.Min(attempt + 1, 3));
+                    await Task.Delay(900 * Math.Min(attempt + 1, 3));
                 }
             }
 
@@ -674,43 +784,41 @@ namespace GreyEmu
         {
             string targetDir = GetEngineDir(runtimeRootDir, coreId);
 
-            if (coreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase))
-            {
-                return IsInstalled(runtimeRootDir, coreId)
-                    ? (true, "Installed")
-                    : await AndroidHost.InstallRuntimeAsync(http, runtimeRootDir, onStatus, onProgress);
-            }
-
             if (coreId.Equals("dolphin_standalone", StringComparison.OrdinalIgnoreCase))
                 return await DownloadDolphinAsync(http, runtimeRootDir, targetDir, onStatus, onProgress);
 
             if (coreId.Equals("pcsx2_standalone", StringComparison.OrdinalIgnoreCase))
                 return await DownloadPcsx2Async(http, runtimeRootDir, targetDir, onStatus, onProgress);
 
-            var (apis, predicate, label) = coreId.ToLowerInvariant() switch
+            var (repos, predicate, preferred, label) = coreId.ToLowerInvariant() switch
             {
                 "xemu_standalone" => (
-                    new[] { "https://api.github.com/repos/xemu-project/xemu/releases?per_page=10" },
+                    new[] { "xemu-project/xemu" },
                     (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("win", StringComparison.OrdinalIgnoreCase) && !n.Contains("arm", StringComparison.OrdinalIgnoreCase) && !n.Contains("dbg", StringComparison.OrdinalIgnoreCase) && !n.Contains("pdb", StringComparison.OrdinalIgnoreCase)),
+                    (Func<string, bool>)(n => n.Contains("x86_64", StringComparison.OrdinalIgnoreCase) || n.Contains("x64", StringComparison.OrdinalIgnoreCase)),
                     "xemu"),
                 "xenia_standalone" => (
-                    new[] { "https://api.github.com/repos/xenia-canary/xenia-canary-releases/releases?per_page=10", "https://api.github.com/repos/xenia-canary/xenia-canary/releases?per_page=10" },
-                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("win", StringComparison.OrdinalIgnoreCase) && !n.Contains("pdb", StringComparison.OrdinalIgnoreCase)),
+                    new[] { "xenia-canary/xenia-canary-releases", "xenia-canary/xenia-canary" },
+                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && (n.Contains("win", StringComparison.OrdinalIgnoreCase) || n.Equals("xenia_canary.zip", StringComparison.OrdinalIgnoreCase)) && !n.Contains("pdb", StringComparison.OrdinalIgnoreCase) && !n.Contains("linux", StringComparison.OrdinalIgnoreCase) && !n.Contains("mac", StringComparison.OrdinalIgnoreCase)),
+                    (Func<string, bool>)(n => n.Contains("windows", StringComparison.OrdinalIgnoreCase)),
                     "Xenia"),
                 "ppsspp_standalone" => (
-                    new[] { "https://api.github.com/repos/hrydgard/ppsspp/releases?per_page=10" },
-                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("win", StringComparison.OrdinalIgnoreCase) && !n.Contains("arm", StringComparison.OrdinalIgnoreCase) && !n.Contains("symbols", StringComparison.OrdinalIgnoreCase)),
+                    new[] { "hrydgard/ppsspp" },
+                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("win", StringComparison.OrdinalIgnoreCase) && !n.Contains("arm", StringComparison.OrdinalIgnoreCase) && !n.Contains("symbols", StringComparison.OrdinalIgnoreCase) && !n.Contains("installer", StringComparison.OrdinalIgnoreCase)),
+                    (Func<string, bool>)(n => n.Contains("64", StringComparison.OrdinalIgnoreCase) || n.Contains("Windows", StringComparison.OrdinalIgnoreCase)),
                     "PPSSPP"),
                 "rmg_standalone" => (
-                    new[] { "https://api.github.com/repos/Rosalie241/RMG/releases?per_page=10" },
-                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("win", StringComparison.OrdinalIgnoreCase) && !n.Contains("arm", StringComparison.OrdinalIgnoreCase)),
+                    new[] { "Rosalie241/RMG" },
+                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("win", StringComparison.OrdinalIgnoreCase) && !n.Contains("arm", StringComparison.OrdinalIgnoreCase) && !n.Contains("pdb", StringComparison.OrdinalIgnoreCase)),
+                    (Func<string, bool>)(n => n.Contains("portable", StringComparison.OrdinalIgnoreCase) || n.Contains("64", StringComparison.OrdinalIgnoreCase)),
                     "RMG"),
                 "flycast_standalone" => (
-                    new[] { "https://api.github.com/repos/flyinghead/flycast/releases?per_page=10" },
-                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("win64", StringComparison.OrdinalIgnoreCase)),
+                    new[] { "flyinghead/flycast" },
+                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && (n.Contains("win64", StringComparison.OrdinalIgnoreCase) || (n.Contains("win", StringComparison.OrdinalIgnoreCase) && !n.Contains("win32", StringComparison.OrdinalIgnoreCase) && !n.Contains("arm", StringComparison.OrdinalIgnoreCase))) && !n.Contains("pdb", StringComparison.OrdinalIgnoreCase) && !n.Contains("uwp", StringComparison.OrdinalIgnoreCase) && !n.Contains("xbox", StringComparison.OrdinalIgnoreCase)),
+                    (Func<string, bool>)(n => n.Contains("win64", StringComparison.OrdinalIgnoreCase)),
                     "Flycast"),
                 "azahar_standalone" => (
-                    new[] { "https://api.github.com/repos/azahar-emu/azahar/releases?per_page=10" },
+                    new[] { "azahar-emu/azahar" },
                     (Func<string, bool>)(n =>
                         n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
                         n.Contains("windows", StringComparison.OrdinalIgnoreCase) &&
@@ -719,16 +827,19 @@ namespace GreyEmu
                         !n.Contains("symbols", StringComparison.OrdinalIgnoreCase) &&
                         !n.Contains("pdb", StringComparison.OrdinalIgnoreCase) &&
                         !n.Contains("installer", StringComparison.OrdinalIgnoreCase)),
+                    (Func<string, bool>)(n => n.Contains("msvc", StringComparison.OrdinalIgnoreCase) || n.Contains("msys2", StringComparison.OrdinalIgnoreCase)),
                     "Azahar"),
                 "ruffle_standalone" => (
-                    new[] { "https://api.github.com/repos/ruffle-rs/ruffle/releases?per_page=10" },
-                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("windows-x86_64", StringComparison.OrdinalIgnoreCase) && !n.Contains("web", StringComparison.OrdinalIgnoreCase) && !n.Contains("extension", StringComparison.OrdinalIgnoreCase)),
+                    new[] { "ruffle-rs/ruffle" },
+                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("windows-x86_64", StringComparison.OrdinalIgnoreCase) && !n.Contains("web", StringComparison.OrdinalIgnoreCase) && !n.Contains("extension", StringComparison.OrdinalIgnoreCase) && !n.Contains("selfhosted", StringComparison.OrdinalIgnoreCase)),
+                    (Func<string, bool>)(n => n.Contains("windows-x86_64", StringComparison.OrdinalIgnoreCase)),
                     "Ruffle"),
                 "eka2l1_standalone" => (
-                    new[] { "https://api.github.com/repos/EKA2L1/EKA2L1/releases?per_page=10" },
-                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("windows", StringComparison.OrdinalIgnoreCase) && !n.Contains("arm", StringComparison.OrdinalIgnoreCase)),
+                    new[] { "EKA2L1/EKA2L1" },
+                    (Func<string, bool>)(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && n.Contains("win", StringComparison.OrdinalIgnoreCase) && !n.Contains("arm", StringComparison.OrdinalIgnoreCase) && !n.Contains("android", StringComparison.OrdinalIgnoreCase) && !n.Contains("pdb", StringComparison.OrdinalIgnoreCase)),
+                    (Func<string, bool>)(n => n.Contains("x64", StringComparison.OrdinalIgnoreCase) || n.Contains("windows", StringComparison.OrdinalIgnoreCase)),
                     "EKA2L1"),
-                _ => (Array.Empty<string>(), (Func<string, bool>)(_ => false), coreId)
+                _ => (Array.Empty<string>(), (Func<string, bool>)(_ => false), (Func<string, bool>)(_ => false), coreId)
             };
 
             string tempZip = Path.Combine(Path.GetTempPath(), $"greyemu_{coreId}_{Guid.NewGuid():N}.zip");
@@ -736,44 +847,20 @@ namespace GreyEmu
             {
                 onProgress?.Invoke(null);
                 onStatus($"Fetching {label}...");
-                string? assetUrl = null;
 
-                foreach (string apiUrl in apis)
-                {
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(await http.GetStringAsync(apiUrl));
-                        foreach (var rel in doc.RootElement.EnumerateArray())
-                        {
-                            if (rel.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean()) continue;
-                            if (!rel.TryGetProperty("assets", out var assets)) continue;
-                            foreach (var asset in assets.EnumerateArray())
-                            {
-                                string name = asset.GetProperty("name").GetString() ?? "";
-                                string dl = asset.GetProperty("browser_download_url").GetString() ?? "";
-                                if (predicate(name))
-                                {
-                                    assetUrl = dl;
-                                    if (name.Contains("msvc", StringComparison.OrdinalIgnoreCase) ||
-                                        name.Contains("msys2", StringComparison.OrdinalIgnoreCase) ||
-                                        name.Contains("mxe", StringComparison.OrdinalIgnoreCase) ||
-                                        name.Contains("x86_64", StringComparison.OrdinalIgnoreCase) ||
-                                        name.Contains("x64", StringComparison.OrdinalIgnoreCase) ||
-                                        name.Contains("portable", StringComparison.OrdinalIgnoreCase))
-                                        break;
-                                }
-                            }
-                            if (assetUrl != null) break;
-                        }
-                        if (assetUrl != null) break;
-                    }
-                    catch { }
-                }
+                var (_, assetUrl) = await ResolveLatestGitHubAssetAsync(repos, predicate, preferred);
+                if (string.IsNullOrEmpty(assetUrl) && coreId.Equals("ppsspp_standalone", StringComparison.OrdinalIgnoreCase))
+                    assetUrl = await ResolvePpssppOfficialUrlAsync();
 
                 if (string.IsNullOrEmpty(assetUrl)) return (false, "Release Not Found");
 
-                bool downloaded = await DownloadFileWithProgressAsync(http, assetUrl, tempZip, onStatus, onProgress, "Downloading");
+                bool downloaded = await DownloadFileWithProgressAsync(http, assetUrl, tempZip, onStatus, onProgress, "Downloading", useBrowserUserAgent: true);
                 if (!downloaded) return (false, "Download Failed");
+                if (!HasValidArchiveHeader(tempZip, isZip: true))
+                {
+                    try { File.Delete(GetPartCachePath(assetUrl)); } catch { }
+                    return (false, "Corrupt Archive");
+                }
 
                 onProgress?.Invoke(null);
                 onStatus($"Extracting {label}...");
@@ -799,42 +886,31 @@ namespace GreyEmu
             {
                 onProgress?.Invoke(null);
                 onStatus("Fetching PCSX2...");
-                string? archiveUrl = null;
 
-                using (var doc = JsonDocument.Parse(/* GREY_PCSX2_USER_AGENT */ await (await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/PCSX2/pcsx2/releases?per_page=10") { Headers = { { "User-Agent", "GREY.EMU" } } })).Content.ReadAsStringAsync()))
-                {
-                    foreach (var rel in doc.RootElement.EnumerateArray())
-                    {
-                        if (rel.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean()) continue;
-                        if (!rel.TryGetProperty("assets", out var assets)) continue;
-                        foreach (var asset in assets.EnumerateArray())
-                        {
-                            string name = asset.GetProperty("name").GetString() ?? "";
-                            string dl = asset.GetProperty("browser_download_url").GetString() ?? "";
-                            if ((name.EndsWith(".7z", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) &&
-                                name.Contains("windows", StringComparison.OrdinalIgnoreCase) &&
-                                name.Contains("x64", StringComparison.OrdinalIgnoreCase) &&
-                                name.Contains("Qt", StringComparison.OrdinalIgnoreCase) &&
-                                !name.Contains("installer", StringComparison.OrdinalIgnoreCase) &&
-                                !name.Contains("symbols", StringComparison.OrdinalIgnoreCase) &&
-                                !name.Contains("pdb", StringComparison.OrdinalIgnoreCase))
-                            {
-                                archiveUrl = dl;
-                                break;
-                            }
-                        }
-                        if (archiveUrl != null) break;
-                    }
-                }
+                var (_, archiveUrl) = await ResolveLatestGitHubAssetAsync(
+                    new[] { "PCSX2/pcsx2" },
+                    n => (n.EndsWith(".7z", StringComparison.OrdinalIgnoreCase) || n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) &&
+                         n.Contains("windows", StringComparison.OrdinalIgnoreCase) &&
+                         (n.Contains("x64", StringComparison.OrdinalIgnoreCase) || n.Contains("64", StringComparison.OrdinalIgnoreCase)) &&
+                         !n.Contains("installer", StringComparison.OrdinalIgnoreCase) &&
+                         !n.Contains("setup", StringComparison.OrdinalIgnoreCase) &&
+                         !n.Contains("symbols", StringComparison.OrdinalIgnoreCase) &&
+                         !n.Contains("pdb", StringComparison.OrdinalIgnoreCase) &&
+                         !n.Contains("arm", StringComparison.OrdinalIgnoreCase),
+                    n => n.Contains("Qt", StringComparison.OrdinalIgnoreCase));
 
                 if (string.IsNullOrEmpty(archiveUrl)) return (false, "Release Not Found");
 
                 bool isZip = archiveUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
                 if (isZip) tempArchive = Path.ChangeExtension(tempArchive, ".zip");
 
-                bool downloaded = await DownloadFileWithProgressAsync(http, archiveUrl, tempArchive, onStatus, onProgress, "Downloading");
+                bool downloaded = await DownloadFileWithProgressAsync(http, archiveUrl, tempArchive, onStatus, onProgress, "Downloading", useBrowserUserAgent: true);
                 if (!downloaded) return (false, "Download Failed");
-                if (!HasValidArchiveHeader(tempArchive, isZip)) return (false, "Corrupt Archive");
+                if (!HasValidArchiveHeader(tempArchive, isZip))
+                {
+                    try { File.Delete(GetPartCachePath(archiveUrl)); } catch { }
+                    return (false, "Corrupt Archive");
+                }
 
                 onProgress?.Invoke(null);
                 onStatus("Extracting PCSX2...");
@@ -865,7 +941,7 @@ namespace GreyEmu
             finally { try { if (File.Exists(tempArchive)) File.Delete(tempArchive); } catch { } }
         }
 
-        private static async Task<string?> ResolveDolphinArchiveUrlAsync(HttpClient http)
+        private static async Task<string?> ResolveDolphinArchiveUrlAsync()
         {
             var candidateUrls = new List<string>();
 
@@ -873,11 +949,10 @@ namespace GreyEmu
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 using var req = new HttpRequestMessage(HttpMethod.Get, "https://dolphin-emu.org/download/");
-                req.Headers.UserAgent.ParseAdd(BrowserUserAgent);
-                using var resp = await _fastDlHttp.SendAsync(req, cts.Token);
+                using var resp = await _apiHttp.SendAsync(req, cts.Token);
                 if (resp.IsSuccessStatusCode)
                 {
-                    string html = await resp.Content.ReadAsStringAsync();
+                    string html = await resp.Content.ReadAsStringAsync(cts.Token);
                     var m = Regex.Match(html, @"https://dl\.dolphin-emu\.org/(?:releases|builds)/[^\s""'<>]+?(?:x64|win64)[^\s""'<>]*?\.(?:7z|zip)", RegexOptions.IgnoreCase);
                     if (m.Success) candidateUrls.Add(m.Value);
                 }
@@ -886,14 +961,21 @@ namespace GreyEmu
 
             try
             {
-                using var doc = JsonDocument.Parse(await http.GetStringAsync("https://api.github.com/repos/dolphin-emu/dolphin/tags?per_page=25"));
-                foreach (var tagObj in doc.RootElement.EnumerateArray())
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/dolphin-emu/dolphin/tags?per_page=25");
+                req.Headers.Accept.ParseAdd("application/vnd.github+json");
+                using var resp = await _apiHttp.SendAsync(req, cts.Token);
+                if (resp.IsSuccessStatusCode)
                 {
-                    string tag = tagObj.GetProperty("name").GetString() ?? "";
-                    if (Regex.IsMatch(tag, @"^\d{4}[a-z]?$"))
+                    using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token));
+                    foreach (var tagObj in doc.RootElement.EnumerateArray())
                     {
-                        string u = $"https://dl.dolphin-emu.org/releases/{tag}/dolphin-{tag}-x64.7z";
-                        if (!candidateUrls.Contains(u)) candidateUrls.Add(u);
+                        string tag = tagObj.GetProperty("name").GetString() ?? "";
+                        if (Regex.IsMatch(tag, @"^\d{4}[a-z]?$"))
+                        {
+                            string u = $"https://dl.dolphin-emu.org/releases/{tag}/dolphin-{tag}-x64.7z";
+                            if (!candidateUrls.Contains(u)) candidateUrls.Add(u);
+                        }
                     }
                 }
             }
@@ -930,7 +1012,7 @@ namespace GreyEmu
             {
                 onProgress?.Invoke(null);
                 onStatus("Fetching Dolphin...");
-                string? archiveUrl = await ResolveDolphinArchiveUrlAsync(http);
+                string? archiveUrl = await ResolveDolphinArchiveUrlAsync();
                 if (string.IsNullOrEmpty(archiveUrl)) return (false, "Release Not Found");
 
                 bool isZip = archiveUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
@@ -1020,7 +1102,7 @@ namespace GreyEmu
                 using var resp = await _fastDlHttp.SendAsync(req, cts.Token);
                 if (resp.IsSuccessStatusCode)
                 {
-                    await File.WriteAllBytesAsync(local7zr, await resp.Content.ReadAsByteArrayAsync());
+                    await File.WriteAllBytesAsync(local7zr, await resp.Content.ReadAsByteArrayAsync(cts.Token));
                     onStatus("Extracting...");
                     if (await Task.Run(() => RunExtractorProcess(local7zr, new[] { "x", archivePath, $"-o{destinationDir}", "-y" }, destinationDir)))
                         return true;
@@ -1101,9 +1183,6 @@ namespace GreyEmu
             Stop();
             error = string.Empty;
 
-            if (!coreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase) && _androidVmProcess != null)
-                ShutdownWarmAndroidVmInBackground();
-
             string? exe = FindEngineExe(runtimeRootDir, coreId);
             if (string.IsNullOrEmpty(exe))
             {
@@ -1120,14 +1199,6 @@ namespace GreyEmu
             {
                 switch (coreId.ToLowerInvariant())
                 {
-                    case "android_standalone":
-                    {
-                        if (!AndroidHost.EnsureHypervisorReady(out error))
-                            return false;
-
-                        return StartAndroidHeadless(exe, workDir, runtimeRootDir, fullRom, out error);
-                    }
-
                     case "xemu_standalone":
                     {
                         string xemuSysDir = Path.Combine(systemDir, "xemu");
@@ -1360,348 +1431,6 @@ namespace GreyEmu
             return true;
         }
 
-        // ================= HEADLESS ANDROID (-no-window) + SCRCPY + INSTANT PAUSE/RESUME =================
-
-        private bool StartAndroidHeadless(string emuExe, string workDir, string runtimeRootDir, string apkPath, out string error)
-        {
-            error = string.Empty;
-
-            int token = ++_launchToken;
-            ActiveCoreId = "android_standalone";
-            _warmAndroidRuntimeRoot = runtimeRootDir;
-            _activeAndroidPkg = null;
-            _isActive = true;
-            _androidBooting = true;
-            _androidCts = new CancellationTokenSource();
-
-            _ = RunAndroidHeadlessAsync(emuExe, workDir, token, runtimeRootDir, apkPath, _androidCts.Token);
-            return true;
-        }
-
-        private void ShutdownWarmAndroidVmInBackground()
-        {
-            var vm = _androidVmProcess;
-            string root = _warmAndroidRuntimeRoot;
-            string gpuMode = _warmAndroidGpuMode;
-            bool saveSnap = _warmAndroidBooted;
-            _androidVmProcess = null;
-            _warmAndroidBooted = false;
-
-            if (vm == null && AndroidHost.FindQemuProcessId() == 0) return;
-
-            _ = Task.Run(() =>
-            {
-                try { AndroidHost.ShutdownVmGracefully(root, vm, gpuMode, saveSnap); }
-                finally { try { vm?.Dispose(); } catch { } }
-            });
-        }
-
-        private async Task<bool> BootHeadlessAndroidVmAsync(
-            string emuExe, string workDir, string runtimeRootDir, string gpuMode, int token, Action<string> notify, CancellationToken ct)
-        {
-            await Task.Run(() => AndroidHost.EnsureGamingAvdConfig(runtimeRootDir, gpuMode, cleanupRunning: true), ct);
-            bool useQuickBoot = AndroidHost.HasCleanSnapshot(runtimeRootDir, gpuMode);
-            notify(useQuickBoot ? "Quick-booting Android..." : "Booting Android engine...");
-
-            var vmPsi = new ProcessStartInfo
-            {
-                FileName = emuExe,
-                WorkingDirectory = workDir,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            AndroidHost.ApplyPortableEnv(vmPsi, runtimeRootDir);
-            vmPsi.ArgumentList.Add("-avd");
-            vmPsi.ArgumentList.Add(AndroidHost.AvdName);
-            vmPsi.ArgumentList.Add("-gpu");
-            vmPsi.ArgumentList.Add(gpuMode);
-            vmPsi.ArgumentList.Add("-feature");
-            vmPsi.ArgumentList.Add("-Vulkan");
-            vmPsi.ArgumentList.Add("-no-window");
-            vmPsi.ArgumentList.Add("-no-boot-anim");
-            vmPsi.ArgumentList.Add("-no-metrics");
-            if (!useQuickBoot)
-                vmPsi.ArgumentList.Add("-no-snapshot-load");
-            vmPsi.ArgumentList.Add("-port");
-            vmPsi.ArgumentList.Add(AndroidHost.EmulatorPort.ToString());
-
-            var vmProc = new Process { StartInfo = vmPsi };
-            if (!vmProc.Start())
-            {
-                vmProc.Dispose();
-                return false;
-            }
-            _androidVmProcess = vmProc;
-            _warmAndroidGpuMode = gpuMode;
-
-            bool booted = await AndroidHost.WaitForBootCompletedAsync(
-                runtimeRootDir, vmProc, () => token != _launchToken, notify, ct);
-            if (!booted)
-            {
-                AndroidHost.ClearSnapshotMarker(runtimeRootDir);
-                try { if (!vmProc.HasExited) vmProc.Kill(entireProcessTree: true); } catch { }
-                try { vmProc.Dispose(); } catch { }
-                _androidVmProcess = null;
-            }
-            return booted;
-        }
-
-        private async Task RunAndroidHeadlessAsync(
-            string emuExe, string workDir, int token, string runtimeRootDir, string apkPath, CancellationToken ct)
-        {
-            void Notify(string msg) => _owner.Dispatcher.BeginInvoke(() => StatusChanged?.Invoke(msg));
-
-            try
-            {
-                if (!_androidPauseTask.IsCompleted)
-                {
-                    try { await _androidPauseTask.WaitAsync(ct); } catch { }
-                }
-                if (token != _launchToken || ct.IsCancellationRequested) return;
-
-                var (scrcpyOk, scrcpyExe, scrcpyErr) = await AndroidHost.EnsureScrcpyInstalledAsync(
-                    _fastDlHttp, runtimeRootDir, Notify, ct);
-                if (token != _launchToken || ct.IsCancellationRequested) return;
-
-                if (!scrcpyOk || string.IsNullOrEmpty(scrcpyExe))
-                {
-                    Notify(scrcpyErr);
-                    await _owner.Dispatcher.InvokeAsync(() =>
-                    {
-                        MessageBox.Show(scrcpyErr, "Android Display Setup Failed - GREY.EMU", MessageBoxButton.OK, MessageBoxImage.Warning);
-                        Stop();
-                        Exited?.Invoke();
-                    });
-                    return;
-                }
-
-                await AndroidHost.EnsureAdbServerRunningAsync(runtimeRootDir, ct);
-                if (token != _launchToken || ct.IsCancellationRequested) return;
-
-                bool warmReady = false;
-                if (_warmAndroidBooted)
-                {
-                    Notify("Resuming Android...");
-                    warmReady = await AndroidHost.TryResumeWarmVmAsync(runtimeRootDir, _androidVmProcess, ct);
-                }
-                if (token != _launchToken || ct.IsCancellationRequested) return;
-
-                if (!warmReady)
-                {
-                    _warmAndroidBooted = false;
-                    try { _androidVmProcess?.Dispose(); } catch { }
-                    _androidVmProcess = null;
-
-                    string gpuMode = await Task.Run(() => AndroidHost.ResolveCompatGpuMode(runtimeRootDir), ct);
-                    bool booted = await BootHeadlessAndroidVmAsync(emuExe, workDir, runtimeRootDir, gpuMode, token, Notify, ct);
-                    if (token != _launchToken || ct.IsCancellationRequested) return;
-
-                    // Automatic fallback to SwiftShader if ANGLE D3D11 isn't supported by this emulator build
-                    if (!booted && !gpuMode.Equals("swiftshader_indirect", StringComparison.OrdinalIgnoreCase))
-                    {
-                        AndroidHost.ForceFallbackGpuMode();
-                        Notify("Switching to compatibility GPU...");
-                        booted = await BootHeadlessAndroidVmAsync(emuExe, workDir, runtimeRootDir, "swiftshader_indirect", token, Notify, ct);
-                        if (token != _launchToken || ct.IsCancellationRequested) return;
-                    }
-
-                    if (!booted)
-                    {
-                        Notify("Android engine failed to boot.");
-                        await _owner.Dispatcher.InvokeAsync(() => { Stop(); Exited?.Invoke(); });
-                        return;
-                    }
-
-                    _warmAndroidBooted = true;
-                    await AndroidHost.DisableBackgroundBloatOnceAsync(runtimeRootDir, ct);
-                }
-
-                await AndroidHost.ApplyGameOnlySystemUiAsync(runtimeRootDir, ct);
-                if (token != _launchToken || ct.IsCancellationRequested) return;
-
-                var (ok, pkgName, installErr) = await AndroidHost.InstallAndLaunchPackageAsync(
-                    runtimeRootDir, apkPath, Notify, ct);
-                if (token != _launchToken || ct.IsCancellationRequested) return;
-
-                if (!ok || string.IsNullOrWhiteSpace(pkgName))
-                {
-                    Notify($"Android error: {installErr}");
-                    await _owner.Dispatcher.InvokeAsync(() =>
-                    {
-                        MessageBox.Show(installErr, "Android Launch Failed - GREY.EMU", MessageBoxButton.OK, MessageBoxImage.Warning);
-                        Stop();
-                        Exited?.Invoke();
-                    });
-                    return;
-                }
-
-                _activeAndroidPkg = pkgName;
-                await Task.Delay(700, ct);
-                if (token != _launchToken || ct.IsCancellationRequested) return;
-
-                bool aliveAtReveal = await AndroidHost.IsGameInForegroundAsync(runtimeRootDir, pkgName, ct);
-                if (!aliveAtReveal)
-                {
-                    Notify("Game closed during startup.");
-                    await _owner.Dispatcher.InvokeAsync(() =>
-                    {
-                        if (token != _launchToken) return;
-                        Stop();
-                        Exited?.Invoke();
-                    });
-                    return;
-                }
-
-                // Spawn tight aspect-fit scrcpy (NO internal grey borders -> clicking grey sides hits GREY.EMU directly, zero blink!)
-                int vx = 100, vy = 100, vw = 900, vh = 600;
-                HashSet<IntPtr> existingWindows = new();
-                await _owner.Dispatcher.InvokeAsync(() =>
-                {
-                    TryComputeViewportRect(out vx, out vy, out vw, out vh);
-                    existingWindows = SnapshotVisibleWindows();
-                });
-
-                int initW = Math.Min(vw, (int)Math.Round(vh * (480.0 / 848.0)));
-                int initX = vx + (vw - initW) / 2;
-
-                var scrcpyPsi = new ProcessStartInfo
-                {
-                    FileName = scrcpyExe,
-                    WorkingDirectory = Path.GetDirectoryName(scrcpyExe) ?? AndroidHost.GetScrcpyDir(runtimeRootDir),
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardError = true
-                };
-                AndroidHost.ApplyPortableEnv(scrcpyPsi, runtimeRootDir);
-                scrcpyPsi.Environment["ADB"] = AndroidHost.GetAdbPath(runtimeRootDir);
-                scrcpyPsi.ArgumentList.Add("-s");
-                scrcpyPsi.ArgumentList.Add(AndroidHost.Serial);
-                scrcpyPsi.ArgumentList.Add($"--window-title={ScrcpyWindowTitle}");
-                scrcpyPsi.ArgumentList.Add("--window-borderless");
-                scrcpyPsi.ArgumentList.Add($"--window-x={initX}");
-                scrcpyPsi.ArgumentList.Add($"--window-y={vy}");
-                scrcpyPsi.ArgumentList.Add($"--window-height={vh}");
-                scrcpyPsi.ArgumentList.Add("--no-audio");
-                scrcpyPsi.ArgumentList.Add("-b");
-                scrcpyPsi.ArgumentList.Add("3M");
-                scrcpyPsi.ArgumentList.Add("--max-fps=45");
-                scrcpyPsi.ArgumentList.Add("--stay-awake");
-
-                var scrcpyErrBuf = new StringBuilder();
-                var scrcpyProc = new Process { StartInfo = scrcpyPsi };
-                scrcpyProc.ErrorDataReceived += (_, e) =>
-                {
-                    if (!string.IsNullOrWhiteSpace(e.Data) && scrcpyErrBuf.Length < 1000)
-                        scrcpyErrBuf.AppendLine(e.Data);
-                };
-
-                if (!scrcpyProc.Start())
-                {
-                    scrcpyProc.Dispose();
-                    Notify("Failed to launch Android display.");
-                    await _owner.Dispatcher.InvokeAsync(() => { Stop(); Exited?.Invoke(); });
-                    return;
-                }
-                scrcpyProc.BeginErrorReadLine();
-                _process = scrcpyProc;
-
-                IntPtr scrcpyHwnd = IntPtr.Zero;
-                var winSw = Stopwatch.StartNew();
-                while (winSw.ElapsedMilliseconds < 12000 && token == _launchToken && !ct.IsCancellationRequested)
-                {
-                    scrcpyHwnd = FindGameWindow(scrcpyProc.Id, ScrcpyWindowTitle, existingWindows);
-                    if (scrcpyHwnd != IntPtr.Zero) break;
-                    if (scrcpyProc.HasExited) break;
-                    await Task.Delay(25, ct);
-                }
-
-                if (token != _launchToken || ct.IsCancellationRequested) return;
-
-                if (scrcpyHwnd == IntPtr.Zero || !IsWindow(scrcpyHwnd))
-                {
-                    string errDetail = scrcpyErrBuf.ToString().Trim();
-                    Notify("Android display failed to start.");
-                    await _owner.Dispatcher.InvokeAsync(() =>
-                    {
-                        if (!string.IsNullOrWhiteSpace(errDetail))
-                            MessageBox.Show(errDetail, "Android Display Error - GREY.EMU", MessageBoxButton.OK, MessageBoxImage.Warning);
-                        Stop();
-                        Exited?.Invoke();
-                    });
-                    return;
-                }
-
-                _hwnd = scrcpyHwnd;
-                uint qemuPid = AndroidHost.FindQemuProcessId();
-                _trackedPid = qemuPid != 0 ? qemuPid : (uint)scrcpyProc.Id;
-                _androidBooting = false;
-
-                await _owner.Dispatcher.InvokeAsync(() =>
-                {
-                    if (token != _launchToken || _hwnd == IntPtr.Zero || !IsWindow(_hwnd)) return;
-                    SetAndroidBackdropOnUi(true);
-                    ApplySeamlessStyle(_hwnd);
-                    SyncBounds(forceFrameChanged: true, activate: true);
-                    _syncTimer.Start();
-                    if (_trackedPid != 0) ProcessAudioHelper.SetProcessVolume(_trackedPid, _volume, _muted);
-                });
-
-                await Task.Delay(800, ct);
-                if (token == _launchToken && _isActive)
-                {
-                    uint audioPid = AndroidHost.FindQemuProcessId();
-                    if (audioPid != 0)
-                    {
-                        _trackedPid = audioPid;
-                        ProcessAudioHelper.SetProcessVolume(audioPid, _volume, _muted);
-                    }
-                }
-
-                await Task.Delay(1200, ct);
-                int notInGameHits = 0;
-                while (token == _launchToken && _isActive && !ct.IsCancellationRequested)
-                {
-                    if (scrcpyProc.HasExited)
-                    {
-                        await _owner.Dispatcher.InvokeAsync(() =>
-                        {
-                            if (token != _launchToken) return;
-                            Stop();
-                            Exited?.Invoke();
-                        });
-                        return;
-                    }
-
-                    bool inGame = await AndroidHost.IsGameInForegroundAsync(runtimeRootDir, pkgName, ct);
-                    if (!inGame)
-                    {
-                        notInGameHits++;
-                        if (notInGameHits >= 2)
-                        {
-                            await _owner.Dispatcher.InvokeAsync(() =>
-                            {
-                                if (token != _launchToken) return;
-                                Stop();
-                                Exited?.Invoke();
-                            });
-                            return;
-                        }
-                    }
-                    else
-                    {
-                        notInGameHits = 0;
-                    }
-                    await Task.Delay(1000, ct);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch
-            {
-                if (token == _launchToken)
-                    await _owner.Dispatcher.InvokeAsync(() => { Stop(); Exited?.Invoke(); });
-            }
-        }
-
         // ================= SEAMLESS BORDERLESS DOCKING =================
 
         private static HashSet<IntPtr> SnapshotVisibleWindows()
@@ -1797,7 +1526,7 @@ namespace GreyEmu
 
         public void SyncBounds(bool forceFrameChanged = false, bool activate = false)
         {
-            if (_androidBooting || _hwnd == IntPtr.Zero || !IsWindow(_hwnd)) return;
+            if (_hwnd == IntPtr.Zero || !IsWindow(_hwnd)) return;
 
             if (_owner.WindowState == WindowState.Minimized || !_owner.IsVisible || _shouldHide())
             {
@@ -1806,8 +1535,6 @@ namespace GreyEmu
             }
 
             if (!TryComputeViewportRect(out int x, out int y, out int w, out int h)) return;
-
-            bool isAndroid = ActiveCoreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase);
 
             if (GetMenu(_hwnd) != IntPtr.Zero)
             {
@@ -1823,43 +1550,6 @@ namespace GreyEmu
                 style |= WS_POPUP;
                 SetWindowLongPtrW(_hwnd, GWL_STYLE, new IntPtr(style));
                 forceFrameChanged = true;
-            }
-
-            if (isAndroid)
-            {
-                // Keep scrcpy tightly aspect-fitted & centered (auto Portrait + Landscape, zero internal grey border)
-                GetWindowRect(_hwnd, out RECT ar);
-                int curW = ar.Right - ar.Left;
-                int curH = ar.Bottom - ar.Top;
-                double aspect = (curW > 40 && curH > 40) ? (double)curW / curH : (480.0 / 848.0);
-
-                int fitH = h;
-                int fitW = (int)Math.Round(fitH * aspect);
-                if (fitW > w)
-                {
-                    fitW = w;
-                    fitH = Math.Max(90, (int)Math.Round(fitW / aspect));
-                }
-                int cx = x + (w - fitW) / 2;
-                int cy = y + (h - fitH) / 2;
-
-                bool sizeDiffers = Math.Abs(curW - fitW) > 6 || Math.Abs(curH - fitH) > 6;
-                bool posDiffers = Math.Abs(ar.Left - cx) > 2 || Math.Abs(ar.Top - cy) > 2;
-
-                if (forceFrameChanged || sizeDiffers)
-                    SetWindowPos(_hwnd, IntPtr.Zero, cx, cy, fitW, fitH,
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | (forceFrameChanged ? SWP_FRAMECHANGED : 0u));
-                else if (posDiffers)
-                    SetWindowPos(_hwnd, IntPtr.Zero, cx, cy, 0, 0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-
-                if (_hidden)
-                {
-                    ShowWindowAsync(_hwnd, activate ? SW_SHOW : SW_SHOWNA);
-                    _hidden = false;
-                    if (activate) SetForegroundWindow(_hwnd);
-                }
-                return;
             }
 
             bool differs = true;
@@ -1880,13 +1570,11 @@ namespace GreyEmu
         private void OnSyncTick()
         {
             if (!_isActive) { _syncTimer.Stop(); return; }
-            if (_androidBooting) return;
 
             bool procRunning = false;
             try { procRunning = _process != null && !_process.HasExited; } catch { procRunning = false; }
 
-            if (!_hidden && procRunning && !ActiveCoreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase) &&
-                (_hwnd == IntPtr.Zero || !IsWindow(_hwnd) || !IsWindowVisible(_hwnd)))
+            if (!_hidden && procRunning && (_hwnd == IntPtr.Zero || !IsWindow(_hwnd) || !IsWindowVisible(_hwnd)))
             {
                 IntPtr activeWin = FindGameWindow(_process!.Id, ActiveCoreId, new HashSet<IntPtr>());
                 if (activeWin != IntPtr.Zero && activeWin != _hwnd && IsWindow(activeWin))
@@ -1908,7 +1596,6 @@ namespace GreyEmu
                 _trackedPid = 0;
                 _isActive = false;
                 ActiveCoreId = string.Empty;
-                SetAndroidBackdropOnUi(false);
                 Exited?.Invoke();
                 return;
             }
@@ -2027,19 +1714,9 @@ namespace GreyEmu
         public void Stop()
         {
             _launchToken++;
-            bool wasAndroid = ActiveCoreId.Equals("android_standalone", StringComparison.OrdinalIgnoreCase);
-            string runtimeRoot = _warmAndroidRuntimeRoot;
-            string? activePkg = _activeAndroidPkg;
-
             _isActive = false;
-            _androidBooting = false;
             ActiveCoreId = string.Empty;
-            _activeAndroidPkg = null;
             _syncTimer.Stop();
-            SetAndroidBackdropOnUi(false);
-
-            try { _androidCts?.Cancel(); _androidCts?.Dispose(); } catch { }
-            _androidCts = null;
 
             IntPtr hwnd = _hwnd;
             uint pidToKill = _trackedPid;
@@ -2050,11 +1727,8 @@ namespace GreyEmu
             if (hwnd != IntPtr.Zero && IsWindow(hwnd))
             {
                 ShowWindowAsync(hwnd, SW_HIDE);
-                if (!wasAndroid)
-                {
-                    GetWindowThreadProcessId(hwnd, out uint winPid);
-                    if (winPid != 0) pidToKill = winPid;
-                }
+                GetWindowThreadProcessId(hwnd, out uint winPid);
+                if (winPid != 0) pidToKill = winPid;
             }
 
             var proc = _process;
@@ -2064,18 +1738,6 @@ namespace GreyEmu
             {
                 try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
                 finally { try { proc.Dispose(); } catch { } }
-            }
-
-            if (wasAndroid)
-            {
-                // Mute QEMU Windows audio session immediately so pausing VM never loops glitch sound
-                uint qemuAudioPid = pidToKill != 0 ? pidToKill : AndroidHost.FindQemuProcessId();
-                if (qemuAudioPid != 0)
-                    ProcessAudioHelper.SetProcessVolume(qemuAudioPid, 0f, true);
-
-                if (_warmAndroidBooted && !string.IsNullOrWhiteSpace(runtimeRoot))
-                    _androidPauseTask = Task.Run(() => AndroidHost.PauseWarmVmAsync(runtimeRoot, activePkg));
-                return;
             }
 
             if (pidToKill != 0 && pidToKill != (uint)Environment.ProcessId)
@@ -2091,27 +1753,7 @@ namespace GreyEmu
 
         public void Dispose()
         {
-            try { if (_owner.Dispatcher.CheckAccess()) _owner.Hide(); } catch { }
-
-            string root = _warmAndroidRuntimeRoot;
-            string gpuMode = _warmAndroidGpuMode;
-            bool saveSnap = _warmAndroidBooted;
-            string? activePkg = _activeAndroidPkg;
-            var vm = _androidVmProcess;
-
-            _warmAndroidBooted = false;
-            _androidVmProcess = null;
-
             Stop();
-
-            uint disposeQemuPid = AndroidHost.FindQemuProcessId();
-            if (disposeQemuPid != 0) ProcessAudioHelper.SetProcessVolume(disposeQemuPid, 0f, true);
-
-            if ((vm != null || disposeQemuPid != 0) && !string.IsNullOrWhiteSpace(root))
-            {
-                AndroidHost.LaunchDetachedShutdown(root, activePkg, gpuMode, saveSnap);
-                try { vm?.Dispose(); } catch { }
-            }
         }
 
         private static class ProcessAudioHelper

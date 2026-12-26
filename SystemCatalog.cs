@@ -225,7 +225,7 @@ namespace GreyEmu
             ".pce", ".a26", ".a52", ".a78", ".lnx", ".j64", ".jag",
             ".ngp", ".ngc", ".ws", ".wsc",
             ".d64", ".t64", ".prg", ".crt", ".tap", ".adf", ".lha", ".hdf", ".adz", ".dms",
-            ".jar", ".swf", ".sis", ".sisx", ".n-gage", ".apk", ".xapk"
+            ".jar", ".swf", ".sis", ".sisx", ".n-gage"
         };
 
         public static readonly HashSet<string> ExtractableConsoleExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -290,8 +290,7 @@ namespace GreyEmu
             ["Amiga"] = new("Amiga", "PUAE", "puae_libretro.dll", "#FF9F0A", "Commodore - Amiga"),
             ["J2ME"] = new("J2ME", "FreeJ2ME-Plus", "freej2me_plus_libretro.dll", "#FF9F0A", "Mobile - J2ME"),
             ["Flash"] = new("Flash", "Ruffle", "ruffle_standalone", "#FF453A", "Adobe - Flash"),
-            ["Symbian"] = new("Symbian", "EKA2L1", "eka2l1_standalone", "#64D2FF", "Nokia - N-Gage"),
-            ["Android"] = new("Android", "Android 11", "android_standalone", "#3DDC84", "Google - Android")
+            ["Symbian"] = new("Symbian", "EKA2L1", "eka2l1_standalone", "#64D2FF", "Nokia - N-Gage")
         };
 
         public static readonly string[] ChangeTypeOrder =
@@ -301,7 +300,7 @@ namespace GreyEmu
             "Sega CD", "Saturn", "Dreamcast", "Genesis", "32X",
             "Arcade", "MS-DOS", "DOOM", "Amiga", "C64",
             "NES", "FDS", "SNES", "GBA", "GBC", "GB",
-            "J2ME", "Flash", "Symbian", "Android"
+            "J2ME", "Flash", "Symbian"
         };
 
         public static List<CoreCatalogItem> CreateCoreCatalog() => new()
@@ -339,8 +338,7 @@ namespace GreyEmu
             new() { CoreId = "puae_libretro.dll", DisplayName = "Commodore Amiga", EngineLabel = "PUAE", PlatformsLabel = ".adf, .lha, .hdf", ShortBadge = "AMIGA", AccentHex = "#FF9F0A", Categories = new[] { "Amiga" }, IconCandidates = new[] { "Commodore - Amiga" } },
             new() { CoreId = "freej2me_plus_libretro.dll", DisplayName = "Java ME (J2ME)", EngineLabel = "FreeJ2ME-Plus • Win7", PlatformsLabel = ".jar", ShortBadge = "J2ME", AccentHex = "#FF9F0A", Kind = CoreEngineKind.J2me, Categories = new[] { "J2ME" }, IconCandidates = new[] { "Mobile - J2ME", "Java" } },
             new() { CoreId = "ruffle_standalone", DisplayName = "Adobe Flash", EngineLabel = "Ruffle • GPU", PlatformsLabel = ".swf", ShortBadge = "SWF", AccentHex = "#FF453A", Kind = CoreEngineKind.Standalone, Categories = new[] { "Flash" }, IconCandidates = new[] { "Adobe - Flash", "Flash" } },
-            new() { CoreId = "eka2l1_standalone", DisplayName = "Symbian OS / N-Gage", EngineLabel = "EKA2L1 • GPU", PlatformsLabel = ".sis, .sisx, .n-gage", ShortBadge = "S60", AccentHex = "#64D2FF", Kind = CoreEngineKind.Standalone, Categories = new[] { "Symbian" }, IconCandidates = new[] { "Nokia - N-Gage", "Mobile - Symbian" } },
-            new() { CoreId = "android_standalone", DisplayName = "Android (Offline Games)", EngineLabel = "Android 11 • GPU", PlatformsLabel = ".apk, .xapk", ShortBadge = "APK", AccentHex = "#3DDC84", Kind = CoreEngineKind.Standalone, Categories = new[] { "Android" }, IconCandidates = new[] { "Google - Android", "Android" } }
+            new() { CoreId = "eka2l1_standalone", DisplayName = "Symbian OS / N-Gage", EngineLabel = "EKA2L1 • GPU", PlatformsLabel = ".sis, .sisx, .n-gage", ShortBadge = "S60", AccentHex = "#64D2FF", Kind = CoreEngineKind.Standalone, Categories = new[] { "Symbian" }, IconCandidates = new[] { "Nokia - N-Gage", "Mobile - Symbian" } }
         };
 
         public static List<DrawerCategoryItem> CreateAllDrawerCategories() => new()
@@ -379,8 +377,7 @@ namespace GreyEmu
             new() { Tag = "Amiga", Label = "Amiga", IconCandidates = new[] { "Commodore - Amiga" } },
             new() { Tag = "J2ME", Label = "Java ME", IconCandidates = new[] { "Mobile - J2ME" } },
             new() { Tag = "Flash", Label = "Adobe Flash", IconCandidates = new[] { "Adobe - Flash" } },
-            new() { Tag = "Symbian", Label = "Symbian OS", IconCandidates = new[] { "Nokia - N-Gage" } },
-            new() { Tag = "Android", Label = "Android", IconCandidates = new[] { "Google - Android", "Android" } }
+            new() { Tag = "Symbian", Label = "Symbian OS", IconCandidates = new[] { "Nokia - N-Gage" } }
         };
 
         public static List<BiosPillItem> CreateBiosPills() => new()
@@ -621,7 +618,6 @@ namespace GreyEmu
                     (ext.Equals(".bin", StringComparison.OrdinalIgnoreCase) || ext.Equals(".rom", StringComparison.OrdinalIgnoreCase)) &&
                     !Path.GetFileName(filePath).Contains("eeprom", StringComparison.OrdinalIgnoreCase))
                 {
-                    // Never mistake other consoles' BIOS/ROMs for Xbox Flash BIOS
                     if (IsValidAmigaKickstart(filePath) || IsValidSaturnBios(filePath) || IsValidPs2MainBios(filePath) || IsValidSymbianFirmware(filePath))
                         return XboxSystemFileKind.Invalid;
 
@@ -700,7 +696,6 @@ namespace GreyEmu
                 byte[] data = File.ReadAllBytes(filePath);
                 if (HasNonBinaryMagic(data) || IsMostlyAsciiText(data) || CountDistinctBytes(data) < 32) return false;
 
-                // FDS BIOS maps to $E000-$FFFF in 6502 CPU space -> NMI/RESET/IRQ vectors must point to $E000-$FFFF
                 return data[0x1FFB] >= 0xE0 && data[0x1FFD] >= 0xE0 && data[0x1FFF] >= 0xE0;
             }
             catch { return false; }
@@ -718,7 +713,6 @@ namespace GreyEmu
                 byte[] data = File.ReadAllBytes(filePath);
                 if (HasNonBinaryMagic(data) || IsMostlyAsciiText(data) || CountDistinctBytes(data) < 32) return false;
 
-                // Atari 5200 BIOS maps to $F800-$FFFF -> 6502 RESET vector at $FFFC-$FFFD must point to $F800-$FFFF
                 return data[0x07FD] >= 0xF8;
             }
             catch { return false; }
@@ -740,7 +734,6 @@ namespace GreyEmu
                 int r = fs.Read(buf, 0, buf.Length);
                 if (r < 512 || HasNonBinaryMagic(buf.AsSpan(0, r)) || IsMostlyAsciiText(buf.AsSpan(0, r))) return false;
 
-                // Standard Amiga Kickstart ROM header bytes (0x1111 = 256KB, 0x1114 = 512KB, 0x1116 = extended) or Cloanto AMIROMTYPE1
                 bool hasKickHeader = (buf[0] == 0x11 && (buf[1] == 0x11 || buf[1] == 0x14 || buf[1] == 0x16)) ||
                                      ContainsAscii(buf.AsSpan(0, 32), "AMIROMTYPE");
                 bool hasAmigaString = ContainsAscii(buf.AsSpan(0, r), "Kickstart") ||
@@ -788,13 +781,12 @@ namespace GreyEmu
 
                 if (ext == ".rom")
                 {
-                    // Symbian / N-Gage phone ROM dumps are >= 1 MB and contain EPOC/Symbian/Nokia kernel markers
                     if (fi.Length < 1024 * 1024) return false;
                     byte[] probe = new byte[65536];
                     using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     int r = fs.Read(probe, 0, probe.Length);
                     if (r < 4096 || HasNonBinaryMagic(probe.AsSpan(0, r)) || IsMostlyAsciiText(probe.AsSpan(0, 4096))) return false;
-                    if (ContainsAscii(probe.AsSpan(0, r), "ROMDIR")) return false; // Not PS2 BIOS
+                    if (ContainsAscii(probe.AsSpan(0, r), "ROMDIR")) return false;
 
                     return ContainsAscii(probe.AsSpan(0, r), "EPOC") ||
                            ContainsAscii(probe.AsSpan(0, r), "Symbian") ||

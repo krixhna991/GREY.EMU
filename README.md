@@ -13,7 +13,7 @@
 ---
 
 ### Getting Started
-1. Head over to **Releases** and download **`GREY.EMU-Setup-v1.0.exe`**.
+1. Head over to **Releases** and download **`GREY.EMU-Setup-v2.1.0.exe`**.
 2. Run the installer and follow the setup wizard to install **GREY.EMU**.
 3. Open **Core Manager** inside the app to download the cores you need, then add or drag and drop your games to start playing.
 
@@ -21,5 +21,5 @@
 
 ### Building from Source
 * **Requirements:** Windows (x64) and .NET 8 SDK (`net8.0-windows`).
-* **Run locally:** Open the project in VS Code or run `dotnet run` from the project root (`GREY.EMU.csproj`).
+* **Run locally:** Open the project in VS Code or run `dotnet run` from the project root (`GreyEmu.csproj`).
 * **Installer script:** `installer.iss` is included for packaging builds with Inno Setup.

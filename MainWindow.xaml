@@ -1670,12 +1670,6 @@
                                         <TextBlock FontSize="12" FontWeight="Bold" Foreground="#D1D1D6" Grid.Column="2" HorizontalAlignment="Right" Text="85%" VerticalAlignment="Center" x:Name="VolumePercentText"/>
                                     </Grid>
 
-                                    <Button Click="AndroidInternetToggle_Click" Height="36" HorizontalContentAlignment="Stretch" Margin="0,0,0,10" Padding="14,0" Style="{StaticResource Tactile3DBtn}" ToolTip="Toggle Internet for Android Games (OFF blocks ads &amp; reduces lag)" x:Name="AndroidInternetBtn">
-                                        <Grid>
-                                            <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#F5F5F7" HorizontalAlignment="Left" Text="Android Internet" VerticalAlignment="Center"/>
-                                            <TextBlock FontSize="11" FontWeight="Bold" Foreground="#FF5449" HorizontalAlignment="Right" Text="OFF • No Ads" VerticalAlignment="Center" x:Name="SettingsAndroidNetBadge"/>
-                                        </Grid>
-                                    </Button>
 
                                     <Button Click="OpenCoreManager_Click" Height="36" HorizontalContentAlignment="Stretch" Margin="0,0,0,10" Padding="14,0" Style="{StaticResource Tactile3DBtn}" x:Name="SettingsCoreMgrBtn">
                                         <Grid>
@@ -1739,16 +1733,16 @@
 
                                                 <!-- Section 1: Features, Screenshots, Controls & BIOS Overview -->
                                                 <Border Background="#13131A" BorderBrush="#2D4A3E" BorderThickness="1" CornerRadius="10" Margin="0,0,0,14" Padding="12,10">
-  <StackPanel>
-    <TextBlock FontSize="11.5" FontWeight="ExtraBold" Foreground="#30D158" Margin="0,0,0,4" Text="NEW IN v2.1.0 — ANDROID, PERFORMANCE &amp; LAUNCH"/>
-    <TextBlock FontSize="11" Foreground="#D1D1DA" LineHeight="17" TextWrapping="Wrap">
-      <Run FontWeight="Bold" Foreground="#64D2FF" Text="• Android Internet: "/>
-      <Run Text="Default OFF • No Ads, live toggle.  "/>
-      <Run FontWeight="Bold" Foreground="#64D2FF" Text="• Tuning: "/>
-      <Run Text="1536 MB RAM, 45 FPS, zero Stop audio glitch, silent Quick Boot snapshot, double-click launch."/>
-    </TextBlock>
-  </StackPanel>
-</Border>
+                                                    <StackPanel>
+                                                        <TextBlock FontSize="11.5" FontWeight="ExtraBold" Foreground="#30D158" Margin="0,0,0,4" Text="NEW IN v2.1.0 — RELIABILITY, PS2 &amp; QUICK LAUNCH"/>
+                                                        <TextBlock FontSize="11" Foreground="#D1D1DA" LineHeight="17" TextWrapping="Wrap">
+                                                            <Run FontWeight="Bold" Foreground="#64D2FF" Text="• Resilient Core Downloads: "/>
+                                                            <Run Text="Zero-rate-limit GitHub fallback &amp; resumable downloads for PCSX2, RMG, PPSSPP, Azahar, xemu, Xenia &amp; more.  "/>
+                                                            <Run FontWeight="Bold" Foreground="#64D2FF" Text="• Quick Launch: "/>
+                                                            <Run Text="Double-click any game card to launch instantly with auto-save resume."/>
+                                                        </TextBlock>
+                                                    </StackPanel>
+                                                </Border>
 <TextBlock FontSize="10.5" FontWeight="ExtraBold" Foreground="#64D2FF" Margin="2,0,0,8" Text="WHAT'S INCLUDED IN THIS RELEASE"/>
 
                                                 <UniformGrid Columns="2" Margin="0,0,0,14">
